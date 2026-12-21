@@ -345,6 +345,21 @@ void main() {
       expect(controller.state.activeBrandName, 'Samsung');
       expect(controller.state.status, IrStatus.completed);
     });
+
+    test('toggles sweepSpeed between safe (150ms) and fast (70ms)', () {
+      final controller = IrController(channel: channel);
+      addTearDown(controller.dispose);
+
+      expect(controller.state.sweepSpeed, IrSweepSpeed.safe);
+      expect(controller.state.sweepSpeed.delay, const Duration(milliseconds: 150));
+
+      controller.setSweepSpeed(IrSweepSpeed.fast);
+      expect(controller.state.sweepSpeed, IrSweepSpeed.fast);
+      expect(controller.state.sweepSpeed.delay, const Duration(milliseconds: 70));
+
+      controller.setSweepSpeed(IrSweepSpeed.safe);
+      expect(controller.state.sweepSpeed, IrSweepSpeed.safe);
+    });
   });
 
   testWidgets('navigates Home -> Category -> Remote and sweeps/stops', (
@@ -393,6 +408,15 @@ void main() {
     await tester.pumpAndSettle();
 
     expect(find.text('SWEEP ALL TVS POWER'), findsOneWidget);
+    expect(find.text('Fast 70ms'), findsOneWidget);
+    expect(find.text('Safe 150ms'), findsOneWidget);
+    expect(find.textContaining('150 ms interval'), findsOneWidget);
+
+    await tester.tap(find.text('Fast 70ms'));
+    await tester.pump();
+    expect(controller.state.sweepSpeed, IrSweepSpeed.fast);
+    expect(find.textContaining('70 ms interval'), findsOneWidget);
+
     expect(find.text('Samsung'), findsOneWidget);
     expect(find.text('Sony'), findsOneWidget);
     expect(find.text('Sweep'), findsNWidgets(2));

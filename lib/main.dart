@@ -775,6 +775,7 @@ class _CategoryPageState extends State<CategoryPage> {
                         summary: summary,
                         state: state,
                         onToggleSweep: _onToggleSweep,
+                        onSpeedChanged: widget.controller.setSweepSpeed,
                       ),
                       const SizedBox(height: 18),
                       _SearchField(
@@ -864,11 +865,13 @@ class _CategoryPowerSweepCard extends StatelessWidget {
     required this.summary,
     required this.state,
     required this.onToggleSweep,
+    required this.onSpeedChanged,
   });
 
   final IrCategorySummary summary;
   final IrState state;
   final VoidCallback onToggleSweep;
+  final ValueChanged<IrSweepSpeed> onSpeedChanged;
 
   @override
   Widget build(BuildContext context) {
@@ -879,6 +882,7 @@ class _CategoryPowerSweepCard extends StatelessWidget {
     final entry = state.currentEntry;
     final upperName = summary.name.toUpperCase();
     final canSweep = state.hasEmitter && summary.powerSweepCount > 0;
+    final delayMs = state.sweepSpeed.delay.inMilliseconds;
 
     return Container(
       padding: const EdgeInsets.all(16),
@@ -1005,7 +1009,7 @@ class _CategoryPowerSweepCard extends StatelessWidget {
           else
             Text(
               canSweep
-                  ? '${summary.powerSweepCount} deduplicated power codes · 150 ms interval'
+                  ? '${summary.powerSweepCount} deduplicated power codes · $delayMs ms interval'
                   : (summary.powerSweepCount == 0
                         ? 'No power-off codes in this category'
                         : 'No IR emitter detected — tap models below to preview'),
@@ -1014,6 +1018,24 @@ class _CategoryPowerSweepCard extends StatelessWidget {
                 fontSize: 12,
               ),
             ),
+          const SizedBox(height: 10),
+          Row(
+            children: [
+              const Text(
+                'Sweep speed',
+                style: TextStyle(
+                  color: _Palette.textMuted,
+                  fontSize: 11.5,
+                  fontWeight: FontWeight.w600,
+                ),
+              ),
+              const Spacer(),
+              _SpeedToggle(
+                speed: state.sweepSpeed,
+                onChanged: onSpeedChanged,
+              ),
+            ],
+          ),
           if (state.lastError != null &&
               (state.activeCategoryId == summary.id ||
                   !state.hasEmitter)) ...[
@@ -1024,6 +1046,84 @@ class _CategoryPowerSweepCard extends StatelessWidget {
             ),
           ],
         ],
+      ),
+    );
+  }
+}
+
+class _SpeedToggle extends StatelessWidget {
+  const _SpeedToggle({required this.speed, required this.onChanged});
+
+  final IrSweepSpeed speed;
+  final ValueChanged<IrSweepSpeed> onChanged;
+
+  @override
+  Widget build(BuildContext context) {
+    return Container(
+      padding: const EdgeInsets.all(2),
+      decoration: BoxDecoration(
+        color: _Palette.background,
+        borderRadius: BorderRadius.circular(10),
+        border: Border.all(color: _Palette.border),
+      ),
+      child: Row(
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          for (final option in IrSweepSpeed.values)
+            _SpeedOption(
+              option: option,
+              selected: speed == option,
+              onTap: () => onChanged(option),
+            ),
+        ],
+      ),
+    );
+  }
+}
+
+class _SpeedOption extends StatelessWidget {
+  const _SpeedOption({
+    required this.option,
+    required this.selected,
+    required this.onTap,
+  });
+
+  final IrSweepSpeed option;
+  final bool selected;
+  final VoidCallback onTap;
+
+  @override
+  Widget build(BuildContext context) {
+    final isFast = option == IrSweepSpeed.fast;
+    final accent = isFast ? _Palette.warning : _Palette.ready;
+    return Material(
+      color: selected ? accent.withValues(alpha: 0.16) : Colors.transparent,
+      borderRadius: BorderRadius.circular(8),
+      child: InkWell(
+        onTap: onTap,
+        borderRadius: BorderRadius.circular(8),
+        child: Padding(
+          padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 5),
+          child: Row(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              Icon(
+                isFast ? Icons.bolt_rounded : Icons.shield_outlined,
+                size: 13,
+                color: selected ? accent : _Palette.textMuted,
+              ),
+              const SizedBox(width: 4),
+              Text(
+                '${option.label} ${option.delay.inMilliseconds}ms',
+                style: TextStyle(
+                  color: selected ? _Palette.textPrimary : _Palette.textMuted,
+                  fontSize: 11,
+                  fontWeight: FontWeight.w700,
+                ),
+              ),
+            ],
+          ),
+        ),
       ),
     );
   }

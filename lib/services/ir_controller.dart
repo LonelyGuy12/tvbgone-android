@@ -398,6 +398,17 @@ class CarrierFrequencyRange {
 /// Lifecycle and transmission status of [IrController].
 enum IrStatus { initializing, idle, sweeping, completed, error }
 
+/// Inter-transmission delay preset for category and brand power sweeps.
+enum IrSweepSpeed {
+  fast(Duration(milliseconds: 70), 'Fast'),
+  safe(Duration(milliseconds: 150), 'Safe');
+
+  const IrSweepSpeed(this.delay, this.label);
+
+  final Duration delay;
+  final String label;
+}
+
 /// Immutable UI snapshot emitted by [IrController].
 @immutable
 class IrState {
@@ -412,6 +423,7 @@ class IrState {
     required this.filteredOutCount,
     required this.elapsed,
     required this.hapticsEnabled,
+    required this.sweepSpeed,
     this.activeCategoryId,
     this.activeCategoryName,
     this.activeBrandName,
@@ -431,6 +443,7 @@ class IrState {
       filteredOutCount = 0,
       elapsed = Duration.zero,
       hapticsEnabled = true,
+      sweepSpeed = IrSweepSpeed.safe,
       activeCategoryId = null,
       activeCategoryName = null,
       activeBrandName = null,
@@ -453,6 +466,7 @@ class IrState {
   final IrSweepEntry? currentEntry;
   final Duration elapsed;
   final bool hapticsEnabled;
+  final IrSweepSpeed sweepSpeed;
   final String? lastSentLabel;
   final String? lastError;
 
@@ -514,6 +528,7 @@ class IrState {
     bool clearCurrentEntry = false,
     Duration? elapsed,
     bool? hapticsEnabled,
+    IrSweepSpeed? sweepSpeed,
     String? lastSentLabel,
     bool clearLastSentLabel = false,
     String? lastError,
@@ -542,6 +557,7 @@ class IrState {
           : (currentEntry ?? this.currentEntry),
       elapsed: elapsed ?? this.elapsed,
       hapticsEnabled: hapticsEnabled ?? this.hapticsEnabled,
+      sweepSpeed: sweepSpeed ?? this.sweepSpeed,
       lastSentLabel: clearLastSentLabel
           ? null
           : (lastSentLabel ?? this.lastSentLabel),
@@ -555,14 +571,13 @@ class IrController extends ChangeNotifier {
   IrController({
     MethodChannel? channel,
     AssetBundle? assetBundle,
-    Duration interTransmitDelay = const Duration(milliseconds: 150),
+    Duration? interTransmitDelay,
     Future<void> Function()? hapticCallback,
     String indexAssetPath = 'assets/ir_db/index.json',
   }) : _channel = channel ?? const MethodChannel(channelName),
        _assetBundle = assetBundle ?? rootBundle,
        _hapticCallback = hapticCallback ?? HapticFeedback.lightImpact,
-       // ignore: prefer_initializing_formals
-       _interTransmitDelay = interTransmitDelay,
+       _interTransmitDelayOverride = interTransmitDelay,
        // ignore: prefer_initializing_formals
        _indexAssetPath = indexAssetPath;
 
@@ -570,9 +585,12 @@ class IrController extends ChangeNotifier {
 
   final MethodChannel _channel;
   final AssetBundle _assetBundle;
-  final Duration _interTransmitDelay;
+  final Duration? _interTransmitDelayOverride;
   final Future<void> Function() _hapticCallback;
   final String _indexAssetPath;
+
+  Duration get _effectiveDelay =>
+      _interTransmitDelayOverride ?? _state.sweepSpeed.delay;
 
   IrState _state = const IrState.initial();
   IrState get state => _state;
@@ -708,6 +726,12 @@ class IrController extends ChangeNotifier {
   void setHapticsEnabled(bool enabled) {
     if (_state.hapticsEnabled == enabled) return;
     _emit(_state.copyWith(hapticsEnabled: enabled));
+  }
+
+  /// Switches sweep pacing between [IrSweepSpeed.fast] (70 ms) and [IrSweepSpeed.safe] (150 ms).
+  void setSweepSpeed(IrSweepSpeed speed) {
+    if (_state.sweepSpeed == speed) return;
+    _emit(_state.copyWith(sweepSpeed: speed));
   }
 
   /// Mode 1: Rapidly cycles through deduplicated power codes for [categoryId].
@@ -868,7 +892,7 @@ class IrController extends ChangeNotifier {
 
       if (_isCancelled(runId)) break;
       if (i < supportedEntries.length - 1) {
-        await _cancellableDelay(_interTransmitDelay, runId);
+        await _cancellableDelay(_effectiveDelay, runId);
       }
     }
 
