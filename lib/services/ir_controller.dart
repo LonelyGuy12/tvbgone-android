@@ -4,6 +4,33 @@ import 'dart:convert';
 import 'package:flutter/foundation.dart';
 import 'package:flutter/services.dart';
 
+/// Top-level JSON decoder executed inside a Dart isolate via [compute].
+List<IrCode> _parseIrCodesJson(String rawJson) {
+  final decoded = jsonDecode(rawJson);
+  if (decoded is! List) {
+    throw const FormatException('IR database root must be a JSON array.');
+  }
+  return List<IrCode>.unmodifiable(
+    decoded.map((dynamic item) {
+      if (item is! Map<String, dynamic>) {
+        throw const FormatException(
+          'Each IR database entry must be a JSON object.',
+        );
+      }
+      return IrCode.fromJson(item);
+    }),
+  );
+}
+
+/// Sweep coverage mode for [IrController].
+enum IrSweepMode {
+  /// First supported power code from each of the top 25 priority brands.
+  quickTop25,
+
+  /// Every hardware-supported unique code in the full database.
+  fullUniversal,
+}
+
 /// A single infrared power code entry loaded from `assets/tv_codes.json`.
 @immutable
 class IrCode {
@@ -65,6 +92,8 @@ class IrCode {
 
   double get frequencyKhz => frequencyHz / 1000.0;
 
+  int get totalDurationUs => pattern.fold(0, (sum, value) => sum + value);
+
   String get shortProtocol {
     final divider = protocol.indexOf('·');
     return (divider == -1 ? protocol : protocol.substring(0, divider)).trim();
@@ -121,6 +150,7 @@ class IrSweepState {
     required this.status,
     required this.isInitialized,
     required this.hasEmitter,
+    required this.sweepMode,
     required this.supportedRanges,
     required this.allCodes,
     required this.supportedCodes,
@@ -129,14 +159,17 @@ class IrSweepState {
     required this.currentCode,
     required this.elapsed,
     required this.hapticsEnabled,
+    this.interTransmitDelay = const Duration(milliseconds: 150),
     this.lastError,
     this.lastQuickFireBrand,
+    this.activeSweepMode,
   });
 
   const IrSweepState.initial()
     : status = IrStatus.initializing,
       isInitialized = false,
       hasEmitter = false,
+      sweepMode = IrSweepMode.quickTop25,
       supportedRanges = const [],
       allCodes = const [],
       supportedCodes = const [],
@@ -145,12 +178,22 @@ class IrSweepState {
       currentCode = null,
       elapsed = Duration.zero,
       hapticsEnabled = true,
+      interTransmitDelay = const Duration(milliseconds: 150),
       lastError = null,
-      lastQuickFireBrand = null;
+      lastQuickFireBrand = null,
+      activeSweepMode = null;
+
+  /// Brands whose verified Flipper-IRDB power code is pulse-identical to
+  /// another brand already kept after global deduplication.
+  static const Map<String, String> verifiedSharedAliases = {
+    'Haier': 'LG',
+    'Thomson': 'TCL',
+  };
 
   final IrStatus status;
   final bool isInitialized;
   final bool hasEmitter;
+  final IrSweepMode sweepMode;
   final List<CarrierFrequencyRange> supportedRanges;
   final List<IrCode> allCodes;
   final List<IrCode> supportedCodes;
@@ -161,8 +204,10 @@ class IrSweepState {
   final IrCode? currentCode;
   final Duration elapsed;
   final bool hapticsEnabled;
+  final Duration interTransmitDelay;
   final String? lastError;
   final String? lastQuickFireBrand;
+  final IrSweepMode? activeSweepMode;
 
   bool get isActive =>
       status == IrStatus.sweeping || status == IrStatus.quickFiring;
@@ -174,6 +219,48 @@ class IrSweepState {
   String? get currentBrand => currentCode?.brand;
 
   int get filteredOutCount => allCodes.length - supportedCodes.length;
+
+  /// Up to 25 codes: 1 primary supported code per distinct brand in priority order.
+  List<IrCode> get quickSweepCodes {
+    const maxQuickCodes = 25;
+    final picked = <IrCode>[];
+    final seenBrands = <String>{};
+
+    for (final code in supportedCodes) {
+      if (code.brand.startsWith('TV-B-Gone')) continue;
+      if (seenBrands.add(code.brand)) {
+        picked.add(code);
+        if (picked.length == maxQuickCodes) {
+          return List<IrCode>.unmodifiable(picked);
+        }
+      }
+    }
+
+    if (picked.length < maxQuickCodes) {
+      for (final code in supportedCodes) {
+        if (!code.brand.startsWith('TV-B-Gone') || picked.contains(code)) {
+          continue;
+        }
+        picked.add(code);
+        if (picked.length == maxQuickCodes) break;
+      }
+    }
+    return List<IrCode>.unmodifiable(picked);
+  }
+
+  List<IrCode> codesForMode(IrSweepMode mode) =>
+      mode == IrSweepMode.quickTop25 ? quickSweepCodes : supportedCodes;
+
+  List<IrCode> get activeModeCodes => codesForMode(sweepMode);
+
+  int estimatedSecondsForMode(IrSweepMode mode) {
+    final codes = codesForMode(mode);
+    if (codes.isEmpty) return 0;
+    final frameUs = codes.fold<int>(0, (sum, c) => sum + c.totalDurationUs);
+    final delayMs = (codes.length - 1) * interTransmitDelay.inMilliseconds;
+    final totalMs = (frameUs / 1000.0) + delayMs;
+    return (totalMs / 1000.0).ceil();
+  }
 
   double get progress {
     if (totalCount <= 0) return 0.0;
@@ -189,6 +276,42 @@ class IrSweepState {
       }
     }
     return List<String>.unmodifiable(ordered);
+  }
+
+  /// Filters brands by name, protocol text, or verified shared-code alias.
+  List<String> filterBrands(String query) {
+    final trimmed = query.trim().toLowerCase();
+    if (trimmed.isEmpty) return uniqueBrands;
+
+    final aliasTargets = <String>{};
+    for (final entry in verifiedSharedAliases.entries) {
+      if (entry.key.toLowerCase().contains(trimmed)) {
+        aliasTargets.add(entry.value);
+      }
+    }
+
+    return uniqueBrands
+        .where((brand) {
+          if (brand.toLowerCase().contains(trimmed)) return true;
+          if (aliasTargets.contains(brand)) return true;
+          return allCodes.any(
+            (c) =>
+                c.brand == brand && c.protocol.toLowerCase().contains(trimmed),
+          );
+        })
+        .toList(growable: false);
+  }
+
+  /// Returns the alias label if [query] matched [brand] through a shared code.
+  String? matchedAliasFor(String brand, String query) {
+    final trimmed = query.trim().toLowerCase();
+    if (trimmed.isEmpty || brand.toLowerCase().contains(trimmed)) return null;
+    for (final entry in verifiedSharedAliases.entries) {
+      if (entry.value == brand && entry.key.toLowerCase().contains(trimmed)) {
+        return entry.key;
+      }
+    }
+    return null;
   }
 
   List<IrCode> allCodesForBrand(String brand) =>
@@ -219,6 +342,7 @@ class IrSweepState {
     IrStatus? status,
     bool? isInitialized,
     bool? hasEmitter,
+    IrSweepMode? sweepMode,
     List<CarrierFrequencyRange>? supportedRanges,
     List<IrCode>? allCodes,
     List<IrCode>? supportedCodes,
@@ -228,15 +352,19 @@ class IrSweepState {
     bool clearCurrentCode = false,
     Duration? elapsed,
     bool? hapticsEnabled,
+    Duration? interTransmitDelay,
     String? lastError,
     bool clearLastError = false,
     String? lastQuickFireBrand,
     bool clearLastQuickFireBrand = false,
+    IrSweepMode? activeSweepMode,
+    bool clearActiveSweepMode = false,
   }) {
     return IrSweepState(
       status: status ?? this.status,
       isInitialized: isInitialized ?? this.isInitialized,
       hasEmitter: hasEmitter ?? this.hasEmitter,
+      sweepMode: sweepMode ?? this.sweepMode,
       supportedRanges: supportedRanges ?? this.supportedRanges,
       allCodes: allCodes ?? this.allCodes,
       supportedCodes: supportedCodes ?? this.supportedCodes,
@@ -245,10 +373,14 @@ class IrSweepState {
       currentCode: clearCurrentCode ? null : (currentCode ?? this.currentCode),
       elapsed: elapsed ?? this.elapsed,
       hapticsEnabled: hapticsEnabled ?? this.hapticsEnabled,
+      interTransmitDelay: interTransmitDelay ?? this.interTransmitDelay,
       lastError: clearLastError ? null : (lastError ?? this.lastError),
       lastQuickFireBrand: clearLastQuickFireBrand
           ? null
           : (lastQuickFireBrand ?? this.lastQuickFireBrand),
+      activeSweepMode: clearActiveSweepMode
+          ? null
+          : (activeSweepMode ?? this.activeSweepMode),
     );
   }
 }
@@ -287,7 +419,8 @@ class IrController extends ChangeNotifier {
   Timer? _delayTimer;
   Completer<void>? _delayCompleter;
 
-  /// Loads `assets/tv_codes.json`, checks hardware IR support, and filters codes.
+  /// Loads `assets/tv_codes.json` in an isolate, checks hardware IR support,
+  /// and filters codes against reported carrier frequencies.
   Future<void> initialize() async {
     _emit(
       _state.copyWith(
@@ -295,9 +428,11 @@ class IrController extends ChangeNotifier {
         clearLastError: true,
         clearCurrentCode: true,
         clearLastQuickFireBrand: true,
+        clearActiveSweepMode: true,
         currentIndex: 0,
         totalCount: 0,
         elapsed: Duration.zero,
+        interTransmitDelay: _interTransmitDelay,
       ),
     );
 
@@ -306,20 +441,7 @@ class IrController extends ChangeNotifier {
 
     try {
       final rawJson = await _assetBundle.loadString(_codesAssetPath);
-      final decoded = jsonDecode(rawJson);
-      if (decoded is! List) {
-        throw const FormatException('IR database root must be a JSON array.');
-      }
-      loadedCodes = List<IrCode>.unmodifiable(
-        decoded.map((dynamic item) {
-          if (item is! Map<String, dynamic>) {
-            throw const FormatException(
-              'Each IR database entry must be a JSON object.',
-            );
-          }
-          return IrCode.fromJson(item);
-        }),
-      );
+      loadedCodes = await compute(_parseIrCodesJson, rawJson);
     } catch (e) {
       loadError = 'Failed to load TV IR database: $e';
     }
@@ -348,21 +470,37 @@ class IrController extends ChangeNotifier {
 
     final filteredCodes = _filterCodesByRanges(loadedCodes, ranges);
     final combinedError = loadError ?? hardwareError;
+    final nextState = _state.copyWith(
+      status: loadError != null ? IrStatus.error : IrStatus.idle,
+      isInitialized: true,
+      hasEmitter: hasEmitter,
+      supportedRanges: ranges,
+      allCodes: loadedCodes,
+      supportedCodes: filteredCodes,
+      currentIndex: 0,
+      clearCurrentCode: true,
+      elapsed: Duration.zero,
+      interTransmitDelay: _interTransmitDelay,
+      lastError: combinedError,
+      clearLastError: combinedError == null,
+    );
 
+    _emit(nextState.copyWith(totalCount: nextState.activeModeCodes.length));
+  }
+
+  /// Selects between [IrSweepMode.quickTop25] and [IrSweepMode.fullUniversal].
+  void setSweepMode(IrSweepMode mode) {
+    if (_state.isActive || _state.sweepMode == mode) return;
+    final next = _state.copyWith(sweepMode: mode);
     _emit(
-      _state.copyWith(
-        status: loadError != null ? IrStatus.error : IrStatus.idle,
-        isInitialized: true,
-        hasEmitter: hasEmitter,
-        supportedRanges: ranges,
-        allCodes: loadedCodes,
-        supportedCodes: filteredCodes,
-        totalCount: filteredCodes.length,
+      next.copyWith(
+        totalCount: next.activeModeCodes.length,
         currentIndex: 0,
         clearCurrentCode: true,
+        clearLastQuickFireBrand: true,
+        clearActiveSweepMode: true,
+        status: next.status == IrStatus.completed ? IrStatus.idle : next.status,
         elapsed: Duration.zero,
-        lastError: combinedError,
-        clearLastError: combinedError == null,
       ),
     );
   }
@@ -373,8 +511,8 @@ class IrController extends ChangeNotifier {
     _emit(_state.copyWith(hapticsEnabled: enabled));
   }
 
-  /// Starts a full cancellable sweep over all hardware-supported TV codes.
-  Future<void> startSweep() async {
+  /// Starts a cancellable sweep using [mode] (defaults to current `sweepMode`).
+  Future<void> startSweep({IrSweepMode? mode}) async {
     if (!_state.isInitialized || _state.isActive) return;
 
     if (!_state.hasEmitter) {
@@ -387,7 +525,8 @@ class IrController extends ChangeNotifier {
       return;
     }
 
-    final codes = _state.supportedCodes;
+    final targetMode = mode ?? _state.sweepMode;
+    final codes = _state.codesForMode(targetMode);
     if (codes.isEmpty) {
       _emit(
         _state.copyWith(
@@ -401,6 +540,7 @@ class IrController extends ChangeNotifier {
     await _runSequence(
       codes: codes,
       mode: IrStatus.sweeping,
+      sweepModeUsed: targetMode,
       quickFireBrandLabel: null,
     );
   }
@@ -431,7 +571,6 @@ class IrController extends ChangeNotifier {
       return;
     }
 
-    // Cancel any active sweep or quick-fire before firing the chosen brand.
     if (_state.isActive) {
       _cancelPendingRun();
     }
@@ -439,6 +578,7 @@ class IrController extends ChangeNotifier {
     await _runSequence(
       codes: codes,
       mode: IrStatus.quickFiring,
+      sweepModeUsed: null,
       quickFireBrandLabel: brand,
     );
   }
@@ -452,9 +592,10 @@ class IrController extends ChangeNotifier {
       _state.copyWith(
         status: IrStatus.idle,
         currentIndex: 0,
-        totalCount: _state.supportedCodes.length,
+        totalCount: _state.activeModeCodes.length,
         clearCurrentCode: true,
         clearLastQuickFireBrand: true,
+        clearActiveSweepMode: true,
         elapsed: Duration.zero,
       ),
     );
@@ -463,6 +604,7 @@ class IrController extends ChangeNotifier {
   Future<void> _runSequence({
     required List<IrCode> codes,
     required IrStatus mode,
+    required IrSweepMode? sweepModeUsed,
     required String? quickFireBrandLabel,
   }) async {
     final runId = ++_runId;
@@ -484,6 +626,9 @@ class IrController extends ChangeNotifier {
       _emit(
         _state.copyWith(
           status: mode,
+          sweepMode: sweepModeUsed ?? _state.sweepMode,
+          activeSweepMode: sweepModeUsed,
+          clearActiveSweepMode: sweepModeUsed == null,
           currentIndex: i + 1,
           totalCount: codes.length,
           currentCode: code,
@@ -538,6 +683,8 @@ class IrController extends ChangeNotifier {
         clearLastError: runError == null,
         lastQuickFireBrand: quickFireBrandLabel,
         clearLastQuickFireBrand: quickFireBrandLabel == null,
+        activeSweepMode: sweepModeUsed,
+        clearActiveSweepMode: sweepModeUsed == null,
         currentIndex: abortedByHardware ? _state.currentIndex : codes.length,
         totalCount: codes.length,
       ),
