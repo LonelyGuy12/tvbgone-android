@@ -681,6 +681,23 @@ class _CategoryPageState extends State<CategoryPage> {
     await controller.startCategorySweep(widget.summary.id);
   }
 
+  Future<void> _onToggleBrandSweep(IrBrandGroup brand) async {
+    final controller = widget.controller;
+    if (controller.state.isSweepingBrand(widget.summary.id, brand.name)) {
+      controller.stopSweep();
+      return;
+    }
+    if (!controller.state.hasEmitter) {
+      _showSnackBar('No built-in IR emitter detected on this device.');
+      return;
+    }
+    await controller.startBrandSweep(
+      categoryId: widget.summary.id,
+      categoryName: widget.summary.name,
+      brand: brand,
+    );
+  }
+
   void _openModelRemote(String brand, IrDeviceModel model) {
     Navigator.of(context).push(
       MaterialPageRoute<void>(
@@ -811,7 +828,13 @@ class _CategoryPageState extends State<CategoryPage> {
                         child: _BrandExpansionCard(
                           brand: brand,
                           expanded: isExpanded,
+                          hasEmitter: state.hasEmitter,
+                          isSweeping: state.isSweepingBrand(
+                            summary.id,
+                            brand.name,
+                          ),
                           isFrequencySupported: state.isFrequencySupported,
+                          onSweepBrand: () => _onToggleBrandSweep(brand),
                           onToggleExpand: () {
                             setState(() {
                               if (_expandedBrands.contains(brand.name)) {
@@ -970,7 +993,8 @@ class _CategoryPowerSweepCard extends StatelessWidget {
             ),
           ] else if (isCompletedThis)
             Text(
-              'Completed ${state.totalCount} codes in ${state.formattedElapsed}'
+              'Completed ${state.activeBrandName ?? summary.name}: '
+              '${state.totalCount} codes in ${state.formattedElapsed}'
               '${state.filteredOutCount > 0 ? ' (${state.filteredOutCount} filtered by kHz)' : ''}',
               style: const TextStyle(
                 color: _Palette.ready,
@@ -1009,24 +1033,41 @@ class _BrandExpansionCard extends StatelessWidget {
   const _BrandExpansionCard({
     required this.brand,
     required this.expanded,
+    required this.hasEmitter,
+    required this.isSweeping,
     required this.isFrequencySupported,
+    required this.onSweepBrand,
     required this.onToggleExpand,
     required this.onSelectModel,
   });
 
   final IrBrandGroup brand;
   final bool expanded;
+  final bool hasEmitter;
+  final bool isSweeping;
   final bool Function(int hz) isFrequencySupported;
+  final VoidCallback onSweepBrand;
   final VoidCallback onToggleExpand;
   final ValueChanged<IrDeviceModel> onSelectModel;
 
   @override
   Widget build(BuildContext context) {
+    final canSweep =
+        hasEmitter &&
+        brand.models.any(
+          (m) => m.commands.any((c) => isFrequencySupported(c.frequencyHz)),
+        );
+
     return Container(
       decoration: BoxDecoration(
-        color: _Palette.surface,
+        color: isSweeping
+            ? _Palette.active.withValues(alpha: 0.08)
+            : _Palette.surface,
         borderRadius: BorderRadius.circular(14),
-        border: Border.all(color: _Palette.border),
+        border: Border.all(
+          color: isSweeping ? _Palette.active : _Palette.border,
+          width: isSweeping ? 1.3 : 1,
+        ),
       ),
       child: Column(
         children: [
@@ -1034,7 +1075,7 @@ class _BrandExpansionCard extends StatelessWidget {
             onTap: onToggleExpand,
             borderRadius: BorderRadius.circular(14),
             child: Padding(
-              padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 12),
+              padding: const EdgeInsets.fromLTRB(14, 10, 10, 10),
               child: Row(
                 children: [
                   Expanded(
@@ -1060,6 +1101,67 @@ class _BrandExpansionCard extends StatelessWidget {
                       ],
                     ),
                   ),
+                  const SizedBox(width: 8),
+                  Tooltip(
+                    message: isSweeping
+                        ? 'Stop ${brand.name} sweep'
+                        : 'Try all ${brand.name} power codes',
+                    child: Material(
+                      color: isSweeping
+                          ? _Palette.active
+                          : _Palette.surfaceElevated,
+                      shape: RoundedRectangleBorder(
+                        borderRadius: BorderRadius.circular(10),
+                        side: BorderSide(
+                          color: isSweeping
+                              ? const Color(0xFFFF7A87)
+                              : (canSweep
+                                    ? _Palette.ready.withValues(alpha: 0.45)
+                                    : _Palette.border),
+                        ),
+                      ),
+                      child: InkWell(
+                        onTap: onSweepBrand,
+                        borderRadius: BorderRadius.circular(10),
+                        child: Padding(
+                          padding: const EdgeInsets.symmetric(
+                            horizontal: 10,
+                            vertical: 6,
+                          ),
+                          child: Row(
+                            mainAxisSize: MainAxisSize.min,
+                            children: [
+                              Icon(
+                                isSweeping
+                                    ? Icons.stop_rounded
+                                    : Icons.power_settings_new_rounded,
+                                size: 15,
+                                color: isSweeping
+                                    ? Colors.white
+                                    : (canSweep
+                                          ? _Palette.active
+                                          : _Palette.textMuted),
+                              ),
+                              const SizedBox(width: 4),
+                              Text(
+                                isSweeping ? 'Stop' : 'Sweep',
+                                style: TextStyle(
+                                  color: isSweeping
+                                      ? Colors.white
+                                      : (canSweep
+                                            ? _Palette.textPrimary
+                                            : _Palette.textMuted),
+                                  fontSize: 11.5,
+                                  fontWeight: FontWeight.w700,
+                                ),
+                              ),
+                            ],
+                          ),
+                        ),
+                      ),
+                    ),
+                  ),
+                  const SizedBox(width: 4),
                   Icon(
                     expanded
                         ? Icons.expand_less_rounded

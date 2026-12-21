@@ -300,6 +300,51 @@ void main() {
         expect(entry.pattern.every((v) => v > 0), isTrue);
       }
     });
+
+    test('startBrandSweep fires only deduplicated power codes for that brand', () async {
+      final transmitted = <Map<String, Object?>>[];
+      TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
+          .setMockMethodCallHandler(channel, (MethodCall call) async {
+            switch (call.method) {
+              case 'hasIrEmitter':
+                return true;
+              case 'getCarrierFrequencies':
+                return [
+                  [30000, 60000],
+                ];
+              case 'transmit':
+                transmitted.add(
+                  Map<String, Object?>.from(call.arguments as Map),
+                );
+                return true;
+              default:
+                return null;
+            }
+          });
+
+      final controller = IrController(
+        channel: channel,
+        assetBundle: _FakeMultiAssetBundle(_sampleAssets),
+        interTransmitDelay: Duration.zero,
+        hapticCallback: () async {},
+      );
+      addTearDown(controller.dispose);
+
+      await controller.initialize();
+      final tvs = await controller.loadCategory('tvs');
+      final samsung = tvs.brands.firstWhere((b) => b.name == 'Samsung');
+
+      await controller.startBrandSweep(
+        categoryId: 'tvs',
+        categoryName: 'TVs',
+        brand: samsung,
+      );
+
+      expect(transmitted, hasLength(1));
+      expect(transmitted.single['frequency'], 38000);
+      expect(controller.state.activeBrandName, 'Samsung');
+      expect(controller.state.status, IrStatus.completed);
+    });
   });
 
   testWidgets('navigates Home -> Category -> Remote and sweeps/stops', (
@@ -350,6 +395,17 @@ void main() {
     expect(find.text('SWEEP ALL TVS POWER'), findsOneWidget);
     expect(find.text('Samsung'), findsOneWidget);
     expect(find.text('Sony'), findsOneWidget);
+    expect(find.text('Sweep'), findsNWidgets(2));
+
+    await tester.tap(find.text('Sweep').first);
+    await tester.pump();
+    expect(find.text('Stop'), findsOneWidget);
+    expect(controller.state.isSweepingBrand('tvs', 'Samsung'), isTrue);
+
+    await tester.tap(find.text('Stop'));
+    firstTransmitGate.complete();
+    await tester.pump();
+    expect(controller.state.isSweeping, isFalse);
 
     await tester.tap(find.text('Samsung'));
     await tester.pumpAndSettle();
@@ -368,7 +424,6 @@ void main() {
     expect(find.textContaining('STOP SWEEP'), findsOneWidget);
 
     await tester.tap(find.textContaining('STOP SWEEP'));
-    firstTransmitGate.complete();
     await tester.pump();
     expect(find.text('SWEEP ALL TVS POWER'), findsOneWidget);
   });

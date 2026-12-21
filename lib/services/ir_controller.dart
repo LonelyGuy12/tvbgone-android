@@ -135,6 +135,43 @@ String _formatKhz(int hz) {
       : '${khz.toStringAsFixed(1)} kHz';
 }
 
+final RegExp _powerNameRe = RegExp(
+  r'(power|pwr|standby|on/off|off/on)',
+  caseSensitive: false,
+);
+final RegExp _powerOnOnlyRe = RegExp(
+  r'(?:power|pwr)[_\s-]*on(?![a-z])',
+  caseSensitive: false,
+);
+
+bool _isPowerCommandName(String name, String categoryId) {
+  if (_powerNameRe.hasMatch(name)) {
+    return !(_powerOnOnlyRe.hasMatch(name) &&
+        !name.toLowerCase().contains('off'));
+  }
+  final lower = name.toLowerCase().trim();
+  if (lower == 'off' ||
+      lower == 'turn off' ||
+      lower == 'power off' ||
+      lower == 'sleep' ||
+      lower == 'shut down' ||
+      lower == 'shutdown') {
+    return true;
+  }
+  return categoryId == 'tvs' && lower == 'open';
+}
+
+String _patternSignature(int frequencyHz, List<int> pattern) {
+  final bodyLen = pattern.length >= 2 ? pattern.length - 1 : pattern.length;
+  final buffer = StringBuffer('$frequencyHz:');
+  for (var i = 0; i < bodyLen; i++) {
+    if (i > 0) buffer.write(',');
+    final q = (pattern[i] / 50).round();
+    buffer.write(q < 1 ? 1 : q);
+  }
+  return buffer.toString();
+}
+
 /// Lightweight manifest entry loaded from `assets/ir_db/index.json`.
 @immutable
 class IrCategorySummary {
@@ -218,6 +255,54 @@ class IrBrandGroup {
   final List<IrDeviceModel> models;
 
   int get commandCount => models.fold(0, (sum, m) => sum + m.commands.length);
+
+  /// Returns deduplicated power/off entries across every model of this brand,
+  /// falling back to all unique commands if none are named like a power key.
+  List<IrSweepEntry> uniqueSweepEntries({required String categoryId}) {
+    final powerCandidates = <IrSweepEntry>[];
+    final allCandidates = <IrSweepEntry>[];
+
+    for (final model in models) {
+      for (final cmd in model.commands) {
+        final entry = IrSweepEntry(
+          brand: name,
+          model: model.name,
+          name: cmd.name,
+          protocol: cmd.protocol,
+          frequencyHz: cmd.frequencyHz,
+          pattern: cmd.pattern,
+        );
+        allCandidates.add(entry);
+        if (_isPowerCommandName(cmd.name, categoryId)) {
+          powerCandidates.add(entry);
+        }
+      }
+    }
+
+    final pool = powerCandidates.isNotEmpty ? powerCandidates : allCandidates;
+    pool.sort((a, b) {
+      int rank(IrSweepEntry e) {
+        final l = e.name.toLowerCase();
+        if (l.contains('off') && !l.contains('on')) return 0;
+        if (l == 'power') return 1;
+        return 2;
+      }
+
+      final r = rank(a).compareTo(rank(b));
+      if (r != 0) return r;
+      return a.model.toLowerCase().compareTo(b.model.toLowerCase());
+    });
+
+    final seen = <String>{};
+    final result = <IrSweepEntry>[];
+    for (final entry in pool) {
+      final sig = _patternSignature(entry.frequencyHz, entry.pattern);
+      if (seen.add(sig)) {
+        result.add(entry);
+      }
+    }
+    return List<IrSweepEntry>.unmodifiable(result);
+  }
 }
 
 /// Lazy-loaded full category payload containing brand -> model -> command maps.
@@ -329,6 +414,7 @@ class IrState {
     required this.hapticsEnabled,
     this.activeCategoryId,
     this.activeCategoryName,
+    this.activeBrandName,
     this.currentEntry,
     this.lastSentLabel,
     this.lastError,
@@ -347,6 +433,7 @@ class IrState {
       hapticsEnabled = true,
       activeCategoryId = null,
       activeCategoryName = null,
+      activeBrandName = null,
       currentEntry = null,
       lastSentLabel = null,
       lastError = null;
@@ -359,6 +446,7 @@ class IrState {
 
   final String? activeCategoryId;
   final String? activeCategoryName;
+  final String? activeBrandName;
   final int currentIndex;
   final int totalCount;
   final int filteredOutCount;
@@ -372,6 +460,11 @@ class IrState {
 
   bool isSweepingCategory(String categoryId) =>
       isSweeping && activeCategoryId == categoryId;
+
+  bool isSweepingBrand(String categoryId, String brandName) =>
+      isSweeping &&
+      activeCategoryId == categoryId &&
+      activeBrandName == brandName;
 
   int get totalDeviceCount =>
       categories.fold(0, (sum, c) => sum + c.deviceCount);
@@ -412,6 +505,8 @@ class IrState {
     String? activeCategoryId,
     bool clearActiveCategory = false,
     String? activeCategoryName,
+    String? activeBrandName,
+    bool clearActiveBrandName = false,
     int? currentIndex,
     int? totalCount,
     int? filteredOutCount,
@@ -436,6 +531,9 @@ class IrState {
       activeCategoryName: clearActiveCategory
           ? null
           : (activeCategoryName ?? this.activeCategoryName),
+      activeBrandName: clearActiveCategory || clearActiveBrandName
+          ? null
+          : (activeBrandName ?? this.activeBrandName),
       currentIndex: currentIndex ?? this.currentIndex,
       totalCount: totalCount ?? this.totalCount,
       filteredOutCount: filteredOutCount ?? this.filteredOutCount,
@@ -648,10 +746,56 @@ class IrController extends ChangeNotifier {
       return;
     }
 
+    await _runSweepEntries(
+      categoryId: categoryId,
+      categoryName: categoryName,
+      brandName: null,
+      allEntries: allEntries,
+    );
+  }
+
+  /// Rapidly cycles through all deduplicated power combinations for [brand].
+  Future<void> startBrandSweep({
+    required String categoryId,
+    required String categoryName,
+    required IrBrandGroup brand,
+  }) async {
+    if (!_state.isInitialized) return;
+
+    if (!_state.hasEmitter) {
+      _emit(
+        _state.copyWith(
+          status: IrStatus.error,
+          lastError: 'No built-in IR emitter detected on this device.',
+        ),
+      );
+      return;
+    }
+
+    if (_state.isSweeping) {
+      _cancelPendingRun();
+    }
+
+    final allEntries = brand.uniqueSweepEntries(categoryId: categoryId);
+    await _runSweepEntries(
+      categoryId: categoryId,
+      categoryName: categoryName,
+      brandName: brand.name,
+      allEntries: allEntries,
+    );
+  }
+
+  Future<void> _runSweepEntries({
+    required String categoryId,
+    required String categoryName,
+    required String? brandName,
+    required List<IrSweepEntry> allEntries,
+  }) async {
     final supportedEntries = allEntries
         .where((e) => _state.isFrequencySupported(e.frequencyHz))
         .toList(growable: false);
     final filteredOut = allEntries.length - supportedEntries.length;
+    final targetLabel = brandName ?? categoryName;
 
     if (supportedEntries.isEmpty) {
       _emit(
@@ -659,9 +803,11 @@ class IrController extends ChangeNotifier {
           status: IrStatus.error,
           activeCategoryId: categoryId,
           activeCategoryName: categoryName,
+          activeBrandName: brandName,
+          clearActiveBrandName: brandName == null,
           filteredOutCount: filteredOut,
           lastError:
-              'No $categoryName power codes match this device\'s carrier kHz ranges.',
+              'No $targetLabel power codes match this device\'s carrier kHz ranges.',
         ),
       );
       return;
@@ -688,6 +834,8 @@ class IrController extends ChangeNotifier {
           status: IrStatus.sweeping,
           activeCategoryId: categoryId,
           activeCategoryName: categoryName,
+          activeBrandName: brandName,
+          clearActiveBrandName: brandName == null,
           currentIndex: i + 1,
           totalCount: supportedEntries.length,
           filteredOutCount: filteredOut,
@@ -736,6 +884,8 @@ class IrController extends ChangeNotifier {
         status: aborted ? IrStatus.error : IrStatus.completed,
         activeCategoryId: categoryId,
         activeCategoryName: categoryName,
+        activeBrandName: brandName,
+        clearActiveBrandName: brandName == null,
         elapsed: stopwatch.elapsed,
         clearCurrentEntry: true,
         lastError: runError,
@@ -812,13 +962,14 @@ class IrController extends ChangeNotifier {
     }
   }
 
-  /// Cancels any active category power sweep immediately.
+  /// Cancels any active category or brand power sweep immediately.
   void stopSweep() {
     if (!_state.isSweeping) return;
     _cancelPendingRun();
     _emit(
       _state.copyWith(
         status: IrStatus.idle,
+        clearActiveBrandName: true,
         currentIndex: 0,
         totalCount: 0,
         clearCurrentEntry: true,
