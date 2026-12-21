@@ -59,7 +59,9 @@ flutter:
   uses-material-design: true
 
   assets:
-    - assets/tv_codes.json
+    - assets/ir_db/
+    - assets/ir_db/power_sweeps/
+    - assets/ir_db/categories/
 
   # To add assets to your application, add an assets section, like this:
   # assets:

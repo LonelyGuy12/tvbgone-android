@@ -8,52 +8,109 @@ import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:material_ui/material_ui.dart';
 
-class _FakeAssetBundle extends CachingAssetBundle {
-  _FakeAssetBundle(this.payload);
+class _FakeMultiAssetBundle extends CachingAssetBundle {
+  _FakeMultiAssetBundle(this.files);
 
-  final String payload;
+  final Map<String, String> files;
 
   @override
   Future<ByteData> load(String key) async {
-    final bytes = utf8.encode(payload);
+    final content = files[key];
+    if (content == null) {
+      throw FlutterError('Missing fake asset: $key');
+    }
+    final bytes = utf8.encode(content);
     return ByteData.sublistView(Uint8List.fromList(bytes));
   }
 }
 
-const String _sampleCodesJson = '''
+const Map<String, String> _sampleAssets = {
+  'assets/ir_db/index.json': '''
+{
+  "version": 1,
+  "categories": [
+    {
+      "id": "tvs",
+      "name": "TVs",
+      "icon": "tv",
+      "deviceCount": 2,
+      "brandCount": 2,
+      "commandCount": 3,
+      "uniquePatterns": 3,
+      "powerSweepCount": 2,
+      "brands": ["Samsung", "Sony"]
+    },
+    {
+      "id": "projectors",
+      "name": "Projectors",
+      "icon": "videocam",
+      "deviceCount": 1,
+      "brandCount": 1,
+      "commandCount": 1,
+      "uniquePatterns": 1,
+      "powerSweepCount": 1,
+      "brands": ["Epson"]
+    }
+  ]
+}
+''',
+  'assets/ir_db/power_sweeps/tvs.json': '''
 [
   {
     "brand": "Samsung",
-    "protocol": "NECx2 · Power Toggle (0xE0E040BF)",
+    "model": "UN55",
+    "name": "Power",
+    "protocol": "Samsung32",
     "frequencyHz": 38000,
     "pattern": [4500, 4500, 560, 1690, 560, 40000]
   },
   {
-    "brand": "LG",
-    "protocol": "NEC · Power Toggle (0x20DF10EF)",
-    "frequencyHz": 38000,
-    "pattern": [9000, 4500, 562, 1687, 562, 40000]
-  },
-  {
     "brand": "Sony",
-    "protocol": "SIRC 12-bit · Power Toggle (0xA90)",
+    "model": "Bravia",
+    "name": "PowerOff",
+    "protocol": "SIRC",
     "frequencyHz": 40000,
     "pattern": [2400, 600, 1200, 600, 600, 20000]
-  },
-  {
-    "brand": "Philips",
-    "protocol": "RC5 · Power Toggle (0x0C)",
-    "frequencyHz": 36000,
-    "pattern": [889, 889, 1778, 40000]
-  },
-  {
-    "brand": "Samsung",
-    "protocol": "NECx2 · Power Off (0xE0E019E6)",
-    "frequencyHz": 38000,
-    "pattern": [4500, 4500, 560, 560, 560, 40000]
   }
 ]
-''';
+''',
+  'assets/ir_db/categories/tvs.json': '''
+{
+  "category": "tvs",
+  "name": "TVs",
+  "patterns": [
+    [4500, 4500, 560, 1690, 560, 40000],
+    [4500, 4500, 560, 560, 560, 40000],
+    [2400, 600, 1200, 600, 600, 20000]
+  ],
+  "brands": [
+    {
+      "name": "Samsung",
+      "models": [
+        {
+          "name": "UN55",
+          "commands": [
+            {"name": "Power", "protocol": "Samsung32", "frequencyHz": 38000, "patternId": 0},
+            {"name": "Mute", "protocol": "Samsung32", "frequencyHz": 38000, "patternId": 1}
+          ]
+        }
+      ]
+    },
+    {
+      "name": "Sony",
+      "models": [
+        {
+          "name": "Bravia",
+          "commands": [
+            {"name": "PowerOff", "protocol": "SIRC", "frequencyHz": 40000, "patternId": 2}
+          ]
+        }
+      ]
+    }
+  ]
+}
+''',
+};
 
 void main() {
   TestWidgetsFlutterBinding.ensureInitialized();
@@ -66,7 +123,8 @@ void main() {
   });
 
   group('IrController', () {
-    test('filters out codes outside hardware carrier ranges', () async {
+    test('loads index.json lazily and filters unsupported frequencies', () async {
+      final transmitted = <Map<String, Object?>>[];
       TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
           .setMockMethodCallHandler(channel, (MethodCall call) async {
             switch (call.method) {
@@ -76,93 +134,10 @@ void main() {
                 return [
                   [37500, 38500],
                 ];
-              default:
-                return null;
-            }
-          });
-
-      final controller = IrController(
-        channel: channel,
-        assetBundle: _FakeAssetBundle(_sampleCodesJson),
-      );
-      addTearDown(controller.dispose);
-
-      await controller.initialize();
-
-      expect(controller.state.hasEmitter, isTrue);
-      expect(controller.state.allCodes, hasLength(5));
-      expect(controller.state.supportedCodes, hasLength(3));
-      expect(controller.state.filteredOutCount, 2);
-      expect(controller.state.formattedFrequencyRanges, '37.5–38.5 kHz');
-    });
-
-    test(
-      'quick sweep sends 1 primary code per brand while full sweep sends all',
-      () async {
-        final transmitted = <Map<String, Object?>>[];
-        var hapticCount = 0;
-
-        TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
-            .setMockMethodCallHandler(channel, (MethodCall call) async {
-              switch (call.method) {
-                case 'hasIrEmitter':
-                  return true;
-                case 'getCarrierFrequencies':
-                  return [
-                    [30000, 60000],
-                  ];
-                case 'transmit':
-                  final args = Map<String, Object?>.from(call.arguments as Map);
-                  transmitted.add(args);
-                  return true;
-                default:
-                  return null;
-              }
-            });
-
-        final controller = IrController(
-          channel: channel,
-          assetBundle: _FakeAssetBundle(_sampleCodesJson),
-          interTransmitDelay: Duration.zero,
-          hapticCallback: () async => hapticCount++,
-        );
-        addTearDown(controller.dispose);
-
-        await controller.initialize();
-        await controller.startSweep(mode: IrSweepMode.quickTop25);
-
-        expect(transmitted, hasLength(4));
-        expect(hapticCount, 4);
-        expect(controller.state.activeSweepMode, IrSweepMode.quickTop25);
-
-        transmitted.clear();
-        hapticCount = 0;
-        controller.setSweepMode(IrSweepMode.fullUniversal);
-        await controller.startSweep();
-
-        expect(transmitted, hasLength(5));
-        expect(transmitted[0]['pattern'], isA<Int32List>());
-        expect(hapticCount, 5);
-        expect(controller.state.status, IrStatus.completed);
-        expect(controller.state.activeSweepMode, IrSweepMode.fullUniversal);
-      },
-    );
-
-    test('stopSweep cancels an in-progress sweep immediately', () async {
-      final transmittedFrequencies = <int>[];
-
-      TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
-          .setMockMethodCallHandler(channel, (MethodCall call) async {
-            switch (call.method) {
-              case 'hasIrEmitter':
-                return true;
-              case 'getCarrierFrequencies':
-                return [
-                  [30000, 60000],
-                ];
               case 'transmit':
-                final args = Map<String, Object?>.from(call.arguments as Map);
-                transmittedFrequencies.add(args['frequency'] as int);
+                transmitted.add(
+                  Map<String, Object?>.from(call.arguments as Map),
+                );
                 return true;
               default:
                 return null;
@@ -171,65 +146,31 @@ void main() {
 
       final controller = IrController(
         channel: channel,
-        assetBundle: _FakeAssetBundle(_sampleCodesJson),
-        interTransmitDelay: const Duration(seconds: 5),
-        hapticCallback: () async {},
-      );
-      addTearDown(controller.dispose);
-
-      await controller.initialize();
-      final sweepFuture = controller.startSweep();
-      await Future<void>.delayed(const Duration(milliseconds: 20));
-
-      expect(controller.state.isSweeping, isTrue);
-      expect(transmittedFrequencies, [38000]);
-
-      controller.stopSweep();
-      await sweepFuture;
-
-      expect(controller.state.status, IrStatus.idle);
-      expect(controller.state.currentIndex, 0);
-      expect(transmittedFrequencies, [38000]);
-    });
-
-    test('quickFireBrand transmits only the requested brand', () async {
-      final transmittedFrequencies = <int>[];
-
-      TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
-          .setMockMethodCallHandler(channel, (MethodCall call) async {
-            switch (call.method) {
-              case 'hasIrEmitter':
-                return true;
-              case 'getCarrierFrequencies':
-                return [
-                  [30000, 60000],
-                ];
-              case 'transmit':
-                final args = Map<String, Object?>.from(call.arguments as Map);
-                transmittedFrequencies.add(args['frequency'] as int);
-                return true;
-              default:
-                return null;
-            }
-          });
-
-      final controller = IrController(
-        channel: channel,
-        assetBundle: _FakeAssetBundle(_sampleCodesJson),
+        assetBundle: _FakeMultiAssetBundle(_sampleAssets),
         interTransmitDelay: Duration.zero,
         hapticCallback: () async {},
       );
       addTearDown(controller.dispose);
 
       await controller.initialize();
-      await controller.quickFireBrand('Sony');
 
-      expect(transmittedFrequencies, [40000]);
+      expect(controller.state.categories, hasLength(2));
+      expect(controller.cachedCategory('tvs'), isNull);
+      expect(controller.isFrequencySupported(38000), isTrue);
+      expect(controller.isFrequencySupported(40000), isFalse);
+
+      await controller.startCategorySweep('tvs');
+      expect(transmitted, hasLength(1));
+      expect(transmitted.single['frequency'], 38000);
+      expect(transmitted.single['pattern'], isA<Int32List>());
+      expect(controller.state.filteredOutCount, 1);
       expect(controller.state.status, IrStatus.completed);
-      expect(controller.state.lastQuickFireBrand, 'Sony');
     });
 
-    test('loads 200+ codes via isolate and supports alias search', () async {
+    test('transmitCommand sends a single button with haptics', () async {
+      var haptics = 0;
+      final transmitted = <Map<String, Object?>>[];
+
       TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
           .setMockMethodCallHandler(channel, (MethodCall call) async {
             switch (call.method) {
@@ -237,7 +178,89 @@ void main() {
                 return true;
               case 'getCarrierFrequencies':
                 return [
-                  [20000, 90000],
+                  [30000, 60000],
+                ];
+              case 'transmit':
+                transmitted.add(
+                  Map<String, Object?>.from(call.arguments as Map),
+                );
+                return true;
+              default:
+                return null;
+            }
+          });
+
+      final controller = IrController(
+        channel: channel,
+        assetBundle: _FakeMultiAssetBundle(_sampleAssets),
+        hapticCallback: () async => haptics++,
+      );
+      addTearDown(controller.dispose);
+
+      await controller.initialize();
+      final ok = await controller.transmitCommand(38000, const [
+        9000,
+        4500,
+        560,
+        40000,
+      ], label: 'Power');
+
+      expect(ok, isTrue);
+      expect(haptics, 1);
+      expect(transmitted, hasLength(1));
+      expect(controller.state.lastSentLabel, 'Power · 38 kHz');
+    });
+
+    test('stopSweep cancels an active category sweep immediately', () async {
+      final freqs = <int>[];
+      TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
+          .setMockMethodCallHandler(channel, (MethodCall call) async {
+            switch (call.method) {
+              case 'hasIrEmitter':
+                return true;
+              case 'getCarrierFrequencies':
+                return [
+                  [30000, 60000],
+                ];
+              case 'transmit':
+                freqs.add((call.arguments as Map)['frequency'] as int);
+                return true;
+              default:
+                return null;
+            }
+          });
+
+      final controller = IrController(
+        channel: channel,
+        assetBundle: _FakeMultiAssetBundle(_sampleAssets),
+        interTransmitDelay: const Duration(seconds: 5),
+        hapticCallback: () async {},
+      );
+      addTearDown(controller.dispose);
+
+      await controller.initialize();
+      final future = controller.startCategorySweep('tvs');
+      await Future<void>.delayed(const Duration(milliseconds: 20));
+
+      expect(controller.state.isSweepingCategory('tvs'), isTrue);
+      expect(freqs, [38000]);
+
+      controller.stopSweep();
+      await future;
+
+      expect(controller.state.status, IrStatus.idle);
+      expect(freqs, [38000]);
+    });
+
+    test('loads compiled real assets/ir_db index, TVs, and sweep', () async {
+      TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
+          .setMockMethodCallHandler(channel, (MethodCall call) async {
+            switch (call.method) {
+              case 'hasIrEmitter':
+                return true;
+              case 'getCarrierFrequencies':
+                return [
+                  [30000, 60000],
                 ];
               default:
                 return null;
@@ -249,46 +272,37 @@ void main() {
 
       await controller.initialize();
 
-      expect(controller.state.lastError, isNull);
-      expect(controller.state.allCodes.length, greaterThanOrEqualTo(200));
-      expect(controller.state.quickSweepCodes, hasLength(25));
+      final ids = controller.state.categories.map((c) => c.id).toList();
       expect(
-        controller.state.quickSweepCodes.map((c) => c.brand).toSet(),
-        hasLength(25),
-      );
-      expect(
-        controller.state.uniqueBrands,
+        ids,
         containsAll([
-          'Samsung',
-          'LG',
-          'Sony',
-          'Xiaomi / Mi',
-          'Redmi TV',
-          'OnePlus TV',
-          'TCL',
-          'Hisense',
-          'Vu',
-          'Panasonic',
-          'Philips',
-          'Toshiba',
-          'Sharp',
-          'Vizio',
-          'Acer',
-          'TV-B-Gone (NA/Asia)',
-          'TV-B-Gone (EU)',
+          'tvs',
+          'acs',
+          'projectors',
+          'audio',
+          'fans',
+          'led_lighting',
+          'cable_boxes',
+          'dvd_bluray',
+          'cameras',
         ]),
       );
-      expect(controller.state.filterBrands('haier'), contains('LG'));
-      expect(controller.state.matchedAliasFor('LG', 'haier'), 'Haier');
-      expect(controller.state.filterBrands('thomson'), contains('TCL'));
-      for (final code in controller.state.allCodes) {
-        expect(code.pattern.length.isEven, isTrue);
-        expect(code.pattern.every((duration) => duration > 0), isTrue);
+      expect(controller.state.totalDeviceCount, greaterThan(1500));
+
+      final tvs = await controller.loadCategory('tvs');
+      expect(tvs.brands, isNotEmpty);
+      expect(controller.cachedCategory('tvs'), same(tvs));
+
+      final tvSweep = await controller.loadPowerSweep('tvs');
+      expect(tvSweep.length, greaterThan(100));
+      for (final entry in tvSweep) {
+        expect(entry.pattern.length.isEven, isTrue);
+        expect(entry.pattern.every((v) => v > 0), isTrue);
       }
     });
   });
 
-  testWidgets('supports mode switching, search filtering, and cancellation', (
+  testWidgets('navigates Home -> Category -> Remote and sweeps/stops', (
     WidgetTester tester,
   ) async {
     final firstTransmitGate = Completer<void>();
@@ -312,60 +326,50 @@ void main() {
 
     final controller = IrController(
       channel: channel,
-      assetBundle: _FakeAssetBundle(_sampleCodesJson),
+      assetBundle: _FakeMultiAssetBundle(_sampleAssets),
       interTransmitDelay: const Duration(milliseconds: 150),
       hapticCallback: () async {},
     );
     addTearDown(controller.dispose);
     await tester.runAsync(controller.initialize);
 
-    await tester.pumpWidget(TvBGoneApp(controller: controller));
+    await tester.pumpWidget(UniversalIrApp(controller: controller));
     await tester.pump();
 
-    expect(find.text('IR Emitter Detected'), findsOneWidget);
-    expect(find.text('Quick Sweep'), findsOneWidget);
-    expect(find.text('Full Universal'), findsOneWidget);
-    await tester.scrollUntilVisible(
-      find.text('Samsung'),
-      200,
-      scrollable: find.byType(Scrollable).first,
-    );
+    expect(find.text('Universal IR'), findsOneWidget);
+    expect(find.text('TVs'), findsOneWidget);
+    expect(find.text('Projectors'), findsOneWidget);
+
+    // Preload category & sweep outside FakeAsync so compute() isolates complete.
+    await tester.runAsync(() => controller.loadCategory('tvs'));
+    await tester.runAsync(() => controller.loadPowerSweep('tvs'));
+
+    await tester.tap(find.text('TVs'));
+    await tester.pumpAndSettle();
+
+    expect(find.text('SWEEP ALL TVS POWER'), findsOneWidget);
     expect(find.text('Samsung'), findsOneWidget);
     expect(find.text('Sony'), findsOneWidget);
 
-    await tester.ensureVisible(find.byType(TextField));
-    await tester.enterText(find.byType(TextField), 'sony');
-    await tester.pump();
-    expect(find.text('Sony'), findsOneWidget);
-    expect(find.text('Samsung'), findsNothing);
-
-    await tester.tap(find.byIcon(Icons.close_rounded));
-    await tester.pump();
-    expect(find.text('Samsung'), findsOneWidget);
-
-    await tester.scrollUntilVisible(
-      find.text('Full Universal'),
-      -200,
-      scrollable: find.byType(Scrollable).first,
-    );
-    await tester.ensureVisible(find.text('Full Universal'));
+    await tester.tap(find.text('Samsung'));
     await tester.pumpAndSettle();
-    await tester.tap(find.text('Full Universal'));
-    await tester.pump();
-    expect(controller.state.sweepMode, IrSweepMode.fullUniversal);
+    expect(find.text('UN55'), findsOneWidget);
 
-    await tester.ensureVisible(find.text('POWER SWEEP'));
+    await tester.tap(find.text('UN55'));
     await tester.pumpAndSettle();
-    await tester.tap(find.text('POWER SWEEP'));
+    expect(find.text('Mute'), findsOneWidget);
+    expect(find.text('Power'), findsOneWidget);
+
+    await tester.pageBack();
+    await tester.pumpAndSettle();
+
+    await tester.tap(find.text('SWEEP ALL TVS POWER'));
     await tester.pump();
+    expect(find.textContaining('STOP SWEEP'), findsOneWidget);
 
-    expect(find.text('STOP SWEEP'), findsOneWidget);
-    expect(find.text('Transmitting: Samsung (1/5)'), findsOneWidget);
-
-    await tester.tap(find.text('STOP SWEEP'));
+    await tester.tap(find.textContaining('STOP SWEEP'));
     firstTransmitGate.complete();
     await tester.pump();
-
-    expect(find.text('POWER SWEEP'), findsOneWidget);
+    expect(find.text('SWEEP ALL TVS POWER'), findsOneWidget);
   });
 }

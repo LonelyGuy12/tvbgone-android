@@ -4,111 +4,295 @@ import 'dart:convert';
 import 'package:flutter/foundation.dart';
 import 'package:flutter/services.dart';
 
-/// Top-level JSON decoder executed inside a Dart isolate via [compute].
-List<IrCode> _parseIrCodesJson(String rawJson) {
+// ---------------------------------------------------------------------------
+// Top-level isolate JSON decoders (used via compute())
+// ---------------------------------------------------------------------------
+
+List<IrCategorySummary> _parseIndexJson(String rawJson) {
   final decoded = jsonDecode(rawJson);
-  if (decoded is! List) {
-    throw const FormatException('IR database root must be a JSON array.');
+  if (decoded is! Map<String, dynamic>) {
+    throw const FormatException('IR index root must be a JSON object.');
   }
-  return List<IrCode>.unmodifiable(
-    decoded.map((dynamic item) {
-      if (item is! Map<String, dynamic>) {
-        throw const FormatException(
-          'Each IR database entry must be a JSON object.',
-        );
+  final rawCategories = decoded['categories'];
+  if (rawCategories is! List) {
+    throw const FormatException('IR index must contain a categories list.');
+  }
+  return List<IrCategorySummary>.unmodifiable(
+    rawCategories.map((dynamic entry) {
+      if (entry is! Map<String, dynamic>) {
+        throw const FormatException('Category summary must be a JSON object.');
       }
-      return IrCode.fromJson(item);
+      return IrCategorySummary.fromJson(entry);
     }),
   );
 }
 
-/// Sweep coverage mode for [IrController].
-enum IrSweepMode {
-  /// First supported power code from each of the top 25 priority brands.
-  quickTop25,
-
-  /// Every hardware-supported unique code in the full database.
-  fullUniversal,
+List<IrSweepEntry> _parsePowerSweepJson(String rawJson) {
+  final decoded = jsonDecode(rawJson);
+  if (decoded is! List) {
+    throw const FormatException('Power sweep root must be a JSON array.');
+  }
+  return List<IrSweepEntry>.unmodifiable(
+    decoded.map((dynamic entry) {
+      if (entry is! Map<String, dynamic>) {
+        throw const FormatException('Power sweep entry must be a JSON object.');
+      }
+      return IrSweepEntry.fromJson(entry);
+    }),
+  );
 }
 
-/// A single infrared power code entry loaded from `assets/tv_codes.json`.
+IrCategoryData _parseCategoryJson(String rawJson) {
+  final decoded = jsonDecode(rawJson);
+  if (decoded is! Map<String, dynamic>) {
+    throw const FormatException('Category file root must be a JSON object.');
+  }
+
+  final categoryId = decoded['category'] as String? ?? '';
+  final categoryName = decoded['name'] as String? ?? categoryId;
+
+  final rawPatterns = decoded['patterns'];
+  if (rawPatterns is! List) {
+    throw const FormatException('Category file must contain a patterns list.');
+  }
+  final patternPool = List<List<int>>.generate(rawPatterns.length, (i) {
+    final row = rawPatterns[i];
+    if (row is! List) {
+      throw const FormatException('Each pattern pool entry must be a list.');
+    }
+    return List<int>.unmodifiable(row.cast<int>());
+  }, growable: false);
+
+  final rawBrands = decoded['brands'];
+  if (rawBrands is! List) {
+    throw const FormatException('Category file must contain a brands list.');
+  }
+
+  final brands = <IrBrandGroup>[];
+  for (final dynamic b in rawBrands) {
+    if (b is! Map<String, dynamic>) continue;
+    final brandName = b['name'] as String? ?? 'Unknown';
+    final rawModels = b['models'];
+    if (rawModels is! List) continue;
+
+    final models = <IrDeviceModel>[];
+    for (final dynamic m in rawModels) {
+      if (m is! Map<String, dynamic>) continue;
+      final modelName = m['name'] as String? ?? 'Unnamed';
+      final rawCmds = m['commands'];
+      if (rawCmds is! List) continue;
+
+      final commands = <IrCommand>[];
+      for (final dynamic c in rawCmds) {
+        if (c is! Map<String, dynamic>) continue;
+        final pid = c['patternId'];
+        if (pid is! int || pid < 0 || pid >= patternPool.length) continue;
+        final freq = c['frequencyHz'];
+        if (freq is! int || freq <= 0) continue;
+        commands.add(
+          IrCommand(
+            name: c['name'] as String? ?? 'Key',
+            protocol: c['protocol'] as String? ?? 'RAW',
+            frequencyHz: freq,
+            pattern: patternPool[pid],
+          ),
+        );
+      }
+      if (commands.isNotEmpty) {
+        models.add(
+          IrDeviceModel(
+            name: modelName,
+            commands: List<IrCommand>.unmodifiable(commands),
+          ),
+        );
+      }
+    }
+    if (models.isNotEmpty) {
+      brands.add(
+        IrBrandGroup(
+          name: brandName,
+          models: List<IrDeviceModel>.unmodifiable(models),
+        ),
+      );
+    }
+  }
+
+  return IrCategoryData(
+    categoryId: categoryId,
+    name: categoryName,
+    brands: List<IrBrandGroup>.unmodifiable(brands),
+  );
+}
+
+// ---------------------------------------------------------------------------
+// Immutable models
+// ---------------------------------------------------------------------------
+
+String _formatKhz(int hz) {
+  final khz = hz / 1000.0;
+  return khz == khz.roundToDouble()
+      ? '${khz.round()} kHz'
+      : '${khz.toStringAsFixed(1)} kHz';
+}
+
+/// Lightweight manifest entry loaded from `assets/ir_db/index.json`.
 @immutable
-class IrCode {
-  const IrCode({
-    required this.brand,
+class IrCategorySummary {
+  const IrCategorySummary({
+    required this.id,
+    required this.name,
+    required this.icon,
+    required this.deviceCount,
+    required this.brandCount,
+    required this.commandCount,
+    required this.uniquePatterns,
+    required this.powerSweepCount,
+    required this.brands,
+  });
+
+  factory IrCategorySummary.fromJson(Map<String, dynamic> json) {
+    final rawBrands = json['brands'];
+    return IrCategorySummary(
+      id: json['id'] as String? ?? '',
+      name: json['name'] as String? ?? '',
+      icon: json['icon'] as String? ?? 'devices_other',
+      deviceCount: json['deviceCount'] as int? ?? 0,
+      brandCount: json['brandCount'] as int? ?? 0,
+      commandCount: json['commandCount'] as int? ?? 0,
+      uniquePatterns: json['uniquePatterns'] as int? ?? 0,
+      powerSweepCount: json['powerSweepCount'] as int? ?? 0,
+      brands: rawBrands is List
+          ? List<String>.unmodifiable(rawBrands.whereType<String>())
+          : const [],
+    );
+  }
+
+  final String id;
+  final String name;
+  final String icon;
+  final int deviceCount;
+  final int brandCount;
+  final int commandCount;
+  final int uniquePatterns;
+  final int powerSweepCount;
+  final List<String> brands;
+
+  String get categoryAssetPath => 'assets/ir_db/categories/$id.json';
+  String get powerSweepAssetPath => 'assets/ir_db/power_sweeps/$id.json';
+}
+
+/// A single compiled remote button command ready for `ConsumerIrManager`.
+@immutable
+class IrCommand {
+  const IrCommand({
+    required this.name,
     required this.protocol,
     required this.frequencyHz,
     required this.pattern,
   });
 
-  factory IrCode.fromJson(Map<String, dynamic> json) {
-    final brand = json['brand'];
-    final protocol = json['protocol'];
-    final frequencyHz = json['frequencyHz'];
-    final rawPattern = json['pattern'];
-
-    if (brand is! String || brand.isEmpty) {
-      throw const FormatException('Each IR code must have a non-empty brand.');
-    }
-    if (protocol is! String || protocol.isEmpty) {
-      throw const FormatException(
-        'Each IR code must have a non-empty protocol.',
-      );
-    }
-    if (frequencyHz is! int || frequencyHz <= 0) {
-      throw const FormatException(
-        'Each IR code must have a positive integer frequencyHz.',
-      );
-    }
-    if (rawPattern is! List || rawPattern.isEmpty) {
-      throw const FormatException(
-        'Each IR code must have a non-empty pattern list.',
-      );
-    }
-
-    final pattern = List<int>.unmodifiable(
-      rawPattern.map((dynamic value) {
-        if (value is! int || value <= 0) {
-          throw const FormatException(
-            'IR pattern entries must be positive integers (microseconds).',
-          );
-        }
-        return value;
-      }),
-    );
-
-    return IrCode(
-      brand: brand,
-      protocol: protocol,
-      frequencyHz: frequencyHz,
-      pattern: pattern,
-    );
-  }
-
-  final String brand;
+  final String name;
   final String protocol;
   final int frequencyHz;
   final List<int> pattern;
 
-  double get frequencyKhz => frequencyHz / 1000.0;
+  String get formattedKhz => _formatKhz(frequencyHz);
+  int get totalDurationUs => pattern.fold(0, (sum, v) => sum + v);
+}
 
-  int get totalDurationUs => pattern.fold(0, (sum, value) => sum + value);
+/// A single remote model inside a brand.
+@immutable
+class IrDeviceModel {
+  const IrDeviceModel({required this.name, required this.commands});
 
-  String get shortProtocol {
-    final divider = protocol.indexOf('·');
-    return (divider == -1 ? protocol : protocol.substring(0, divider)).trim();
-  }
+  final String name;
+  final List<IrCommand> commands;
+}
 
-  String get formattedKhz {
-    final khz = frequencyKhz;
-    if (khz == khz.roundToDouble()) {
-      return '${khz.round()} kHz';
+/// All compiled models belonging to one brand inside a category.
+@immutable
+class IrBrandGroup {
+  const IrBrandGroup({required this.name, required this.models});
+
+  final String name;
+  final List<IrDeviceModel> models;
+
+  int get commandCount => models.fold(0, (sum, m) => sum + m.commands.length);
+}
+
+/// Lazy-loaded full category payload containing brand -> model -> command maps.
+@immutable
+class IrCategoryData {
+  const IrCategoryData({
+    required this.categoryId,
+    required this.name,
+    required this.brands,
+  });
+
+  final String categoryId;
+  final String name;
+  final List<IrBrandGroup> brands;
+
+  /// Filters brands and nested models matching [query] (brand or model name).
+  List<IrBrandGroup> filterBrands(String query) {
+    final trimmed = query.trim().toLowerCase();
+    if (trimmed.isEmpty) return brands;
+
+    final matched = <IrBrandGroup>[];
+    for (final brand in brands) {
+      if (brand.name.toLowerCase().contains(trimmed)) {
+        matched.add(brand);
+        continue;
+      }
+      final matchingModels = brand.models
+          .where((m) => m.name.toLowerCase().contains(trimmed))
+          .toList(growable: false);
+      if (matchingModels.isNotEmpty) {
+        matched.add(IrBrandGroup(name: brand.name, models: matchingModels));
+      }
     }
-    return '${khz.toStringAsFixed(1)} kHz';
+    return matched;
   }
 }
 
-/// Carrier frequency range (inclusive) reported by Android's `ConsumerIrManager`.
+/// A single power/off code inside `assets/ir_db/power_sweeps/<category>.json`.
+@immutable
+class IrSweepEntry {
+  const IrSweepEntry({
+    required this.brand,
+    required this.model,
+    required this.name,
+    required this.protocol,
+    required this.frequencyHz,
+    required this.pattern,
+  });
+
+  factory IrSweepEntry.fromJson(Map<String, dynamic> json) {
+    final rawPattern = json['pattern'];
+    if (rawPattern is! List || rawPattern.isEmpty) {
+      throw const FormatException('Sweep entry pattern must be non-empty.');
+    }
+    return IrSweepEntry(
+      brand: json['brand'] as String? ?? 'Unknown',
+      model: json['model'] as String? ?? '',
+      name: json['name'] as String? ?? 'Power',
+      protocol: json['protocol'] as String? ?? 'RAW',
+      frequencyHz: json['frequencyHz'] as int? ?? 38000,
+      pattern: List<int>.unmodifiable(rawPattern.cast<int>()),
+    );
+  }
+
+  final String brand;
+  final String model;
+  final String name;
+  final String protocol;
+  final int frequencyHz;
+  final List<int> pattern;
+
+  String get formattedKhz => _formatKhz(frequencyHz);
+}
+
+/// Inclusive carrier frequency range reported by Android's `ConsumerIrManager`.
 @immutable
 class CarrierFrequencyRange {
   const CarrierFrequencyRange({required this.minHz, required this.maxHz});
@@ -120,205 +304,88 @@ class CarrierFrequencyRange {
       frequencyHz >= minHz && frequencyHz <= maxHz;
 
   String get formattedKhz {
-    final minLabel = _formatKhzValue(minHz);
-    final maxLabel = _formatKhzValue(maxHz);
-    return minHz == maxHz ? '$minLabel kHz' : '$minLabel–$maxLabel kHz';
-  }
-
-  static String _formatKhzValue(int hz) {
-    final khz = hz / 1000.0;
-    return khz == khz.roundToDouble()
-        ? khz.round().toString()
-        : khz.toStringAsFixed(1);
+    final minText = _formatKhz(minHz).replaceFirst(' kHz', '');
+    final maxText = _formatKhz(maxHz);
+    return minHz == maxHz ? maxText : '$minText–$maxText';
   }
 }
 
-/// High-level lifecycle and transmission status of [IrController].
-enum IrStatus {
-  initializing,
-  idle,
-  sweeping,
-  quickFiring,
-  completed,
-  error,
-}
+/// Lifecycle and transmission status of [IrController].
+enum IrStatus { initializing, idle, sweeping, completed, error }
 
 /// Immutable UI snapshot emitted by [IrController].
 @immutable
-class IrSweepState {
-  const IrSweepState({
+class IrState {
+  const IrState({
     required this.status,
     required this.isInitialized,
     required this.hasEmitter,
-    required this.sweepMode,
     required this.supportedRanges,
-    required this.allCodes,
-    required this.supportedCodes,
+    required this.categories,
     required this.currentIndex,
     required this.totalCount,
-    required this.currentCode,
+    required this.filteredOutCount,
     required this.elapsed,
     required this.hapticsEnabled,
-    this.interTransmitDelay = const Duration(milliseconds: 150),
+    this.activeCategoryId,
+    this.activeCategoryName,
+    this.currentEntry,
+    this.lastSentLabel,
     this.lastError,
-    this.lastQuickFireBrand,
-    this.activeSweepMode,
   });
 
-  const IrSweepState.initial()
+  const IrState.initial()
     : status = IrStatus.initializing,
       isInitialized = false,
       hasEmitter = false,
-      sweepMode = IrSweepMode.quickTop25,
       supportedRanges = const [],
-      allCodes = const [],
-      supportedCodes = const [],
+      categories = const [],
       currentIndex = 0,
       totalCount = 0,
-      currentCode = null,
+      filteredOutCount = 0,
       elapsed = Duration.zero,
       hapticsEnabled = true,
-      interTransmitDelay = const Duration(milliseconds: 150),
-      lastError = null,
-      lastQuickFireBrand = null,
-      activeSweepMode = null;
-
-  /// Brands whose verified Flipper-IRDB power code is pulse-identical to
-  /// another brand already kept after global deduplication.
-  static const Map<String, String> verifiedSharedAliases = {
-    'Haier': 'LG',
-    'Thomson': 'TCL',
-  };
+      activeCategoryId = null,
+      activeCategoryName = null,
+      currentEntry = null,
+      lastSentLabel = null,
+      lastError = null;
 
   final IrStatus status;
   final bool isInitialized;
   final bool hasEmitter;
-  final IrSweepMode sweepMode;
   final List<CarrierFrequencyRange> supportedRanges;
-  final List<IrCode> allCodes;
-  final List<IrCode> supportedCodes;
+  final List<IrCategorySummary> categories;
 
-  /// 1-based index of the code currently being transmitted (0 when idle).
+  final String? activeCategoryId;
+  final String? activeCategoryName;
   final int currentIndex;
   final int totalCount;
-  final IrCode? currentCode;
+  final int filteredOutCount;
+  final IrSweepEntry? currentEntry;
   final Duration elapsed;
   final bool hapticsEnabled;
-  final Duration interTransmitDelay;
+  final String? lastSentLabel;
   final String? lastError;
-  final String? lastQuickFireBrand;
-  final IrSweepMode? activeSweepMode;
-
-  bool get isActive =>
-      status == IrStatus.sweeping || status == IrStatus.quickFiring;
 
   bool get isSweeping => status == IrStatus.sweeping;
 
-  bool get isQuickFiring => status == IrStatus.quickFiring;
+  bool isSweepingCategory(String categoryId) =>
+      isSweeping && activeCategoryId == categoryId;
 
-  String? get currentBrand => currentCode?.brand;
+  int get totalDeviceCount =>
+      categories.fold(0, (sum, c) => sum + c.deviceCount);
 
-  int get filteredOutCount => allCodes.length - supportedCodes.length;
+  int get totalCommandCount =>
+      categories.fold(0, (sum, c) => sum + c.commandCount);
 
-  /// Up to 25 codes: 1 primary supported code per distinct brand in priority order.
-  List<IrCode> get quickSweepCodes {
-    const maxQuickCodes = 25;
-    final picked = <IrCode>[];
-    final seenBrands = <String>{};
+  double get progress =>
+      totalCount <= 0 ? 0.0 : (currentIndex / totalCount).clamp(0.0, 1.0);
 
-    for (final code in supportedCodes) {
-      if (code.brand.startsWith('TV-B-Gone')) continue;
-      if (seenBrands.add(code.brand)) {
-        picked.add(code);
-        if (picked.length == maxQuickCodes) {
-          return List<IrCode>.unmodifiable(picked);
-        }
-      }
-    }
-
-    if (picked.length < maxQuickCodes) {
-      for (final code in supportedCodes) {
-        if (!code.brand.startsWith('TV-B-Gone') || picked.contains(code)) {
-          continue;
-        }
-        picked.add(code);
-        if (picked.length == maxQuickCodes) break;
-      }
-    }
-    return List<IrCode>.unmodifiable(picked);
+  bool isFrequencySupported(int frequencyHz) {
+    if (supportedRanges.isEmpty) return true;
+    return supportedRanges.any((r) => r.contains(frequencyHz));
   }
-
-  List<IrCode> codesForMode(IrSweepMode mode) =>
-      mode == IrSweepMode.quickTop25 ? quickSweepCodes : supportedCodes;
-
-  List<IrCode> get activeModeCodes => codesForMode(sweepMode);
-
-  int estimatedSecondsForMode(IrSweepMode mode) {
-    final codes = codesForMode(mode);
-    if (codes.isEmpty) return 0;
-    final frameUs = codes.fold<int>(0, (sum, c) => sum + c.totalDurationUs);
-    final delayMs = (codes.length - 1) * interTransmitDelay.inMilliseconds;
-    final totalMs = (frameUs / 1000.0) + delayMs;
-    return (totalMs / 1000.0).ceil();
-  }
-
-  double get progress {
-    if (totalCount <= 0) return 0.0;
-    return (currentIndex / totalCount).clamp(0.0, 1.0);
-  }
-
-  List<String> get uniqueBrands {
-    final seen = <String>{};
-    final ordered = <String>[];
-    for (final code in allCodes) {
-      if (seen.add(code.brand)) {
-        ordered.add(code.brand);
-      }
-    }
-    return List<String>.unmodifiable(ordered);
-  }
-
-  /// Filters brands by name, protocol text, or verified shared-code alias.
-  List<String> filterBrands(String query) {
-    final trimmed = query.trim().toLowerCase();
-    if (trimmed.isEmpty) return uniqueBrands;
-
-    final aliasTargets = <String>{};
-    for (final entry in verifiedSharedAliases.entries) {
-      if (entry.key.toLowerCase().contains(trimmed)) {
-        aliasTargets.add(entry.value);
-      }
-    }
-
-    return uniqueBrands
-        .where((brand) {
-          if (brand.toLowerCase().contains(trimmed)) return true;
-          if (aliasTargets.contains(brand)) return true;
-          return allCodes.any(
-            (c) =>
-                c.brand == brand && c.protocol.toLowerCase().contains(trimmed),
-          );
-        })
-        .toList(growable: false);
-  }
-
-  /// Returns the alias label if [query] matched [brand] through a shared code.
-  String? matchedAliasFor(String brand, String query) {
-    final trimmed = query.trim().toLowerCase();
-    if (trimmed.isEmpty || brand.toLowerCase().contains(trimmed)) return null;
-    for (final entry in verifiedSharedAliases.entries) {
-      if (entry.value == brand && entry.key.toLowerCase().contains(trimmed)) {
-        return entry.key;
-      }
-    }
-    return null;
-  }
-
-  List<IrCode> allCodesForBrand(String brand) =>
-      allCodes.where((c) => c.brand == brand).toList(growable: false);
-
-  List<IrCode> supportedCodesForBrand(String brand) =>
-      supportedCodes.where((c) => c.brand == brand).toList(growable: false);
 
   String get formattedFrequencyRanges {
     if (supportedRanges.isEmpty) {
@@ -333,73 +400,73 @@ class IrSweepState {
     final totalSeconds = totalTenths ~/ 10;
     final seconds = totalSeconds % 60;
     final minutes = totalSeconds ~/ 60;
-    final mm = minutes.toString().padLeft(2, '0');
-    final ss = seconds.toString().padLeft(2, '0');
-    return '$mm:$ss.$tenths';
+    return '${minutes.toString().padLeft(2, '0')}:${seconds.toString().padLeft(2, '0')}.$tenths';
   }
 
-  IrSweepState copyWith({
+  IrState copyWith({
     IrStatus? status,
     bool? isInitialized,
     bool? hasEmitter,
-    IrSweepMode? sweepMode,
     List<CarrierFrequencyRange>? supportedRanges,
-    List<IrCode>? allCodes,
-    List<IrCode>? supportedCodes,
+    List<IrCategorySummary>? categories,
+    String? activeCategoryId,
+    bool clearActiveCategory = false,
+    String? activeCategoryName,
     int? currentIndex,
     int? totalCount,
-    IrCode? currentCode,
-    bool clearCurrentCode = false,
+    int? filteredOutCount,
+    IrSweepEntry? currentEntry,
+    bool clearCurrentEntry = false,
     Duration? elapsed,
     bool? hapticsEnabled,
-    Duration? interTransmitDelay,
+    String? lastSentLabel,
+    bool clearLastSentLabel = false,
     String? lastError,
     bool clearLastError = false,
-    String? lastQuickFireBrand,
-    bool clearLastQuickFireBrand = false,
-    IrSweepMode? activeSweepMode,
-    bool clearActiveSweepMode = false,
   }) {
-    return IrSweepState(
+    return IrState(
       status: status ?? this.status,
       isInitialized: isInitialized ?? this.isInitialized,
       hasEmitter: hasEmitter ?? this.hasEmitter,
-      sweepMode: sweepMode ?? this.sweepMode,
       supportedRanges: supportedRanges ?? this.supportedRanges,
-      allCodes: allCodes ?? this.allCodes,
-      supportedCodes: supportedCodes ?? this.supportedCodes,
+      categories: categories ?? this.categories,
+      activeCategoryId: clearActiveCategory
+          ? null
+          : (activeCategoryId ?? this.activeCategoryId),
+      activeCategoryName: clearActiveCategory
+          ? null
+          : (activeCategoryName ?? this.activeCategoryName),
       currentIndex: currentIndex ?? this.currentIndex,
       totalCount: totalCount ?? this.totalCount,
-      currentCode: clearCurrentCode ? null : (currentCode ?? this.currentCode),
+      filteredOutCount: filteredOutCount ?? this.filteredOutCount,
+      currentEntry: clearCurrentEntry
+          ? null
+          : (currentEntry ?? this.currentEntry),
       elapsed: elapsed ?? this.elapsed,
       hapticsEnabled: hapticsEnabled ?? this.hapticsEnabled,
-      interTransmitDelay: interTransmitDelay ?? this.interTransmitDelay,
+      lastSentLabel: clearLastSentLabel
+          ? null
+          : (lastSentLabel ?? this.lastSentLabel),
       lastError: clearLastError ? null : (lastError ?? this.lastError),
-      lastQuickFireBrand: clearLastQuickFireBrand
-          ? null
-          : (lastQuickFireBrand ?? this.lastQuickFireBrand),
-      activeSweepMode: clearActiveSweepMode
-          ? null
-          : (activeSweepMode ?? this.activeSweepMode),
     );
   }
 }
 
-/// Manages native IR emitter checks, frequency filtering, and cancellable sweeps.
+/// Lazy-loading multi-device IR controller backed by `com.tvbgone/ir`.
 class IrController extends ChangeNotifier {
   IrController({
     MethodChannel? channel,
     AssetBundle? assetBundle,
     Duration interTransmitDelay = const Duration(milliseconds: 150),
     Future<void> Function()? hapticCallback,
-    String codesAssetPath = 'assets/tv_codes.json',
+    String indexAssetPath = 'assets/ir_db/index.json',
   }) : _channel = channel ?? const MethodChannel(channelName),
        _assetBundle = assetBundle ?? rootBundle,
        _hapticCallback = hapticCallback ?? HapticFeedback.lightImpact,
        // ignore: prefer_initializing_formals
        _interTransmitDelay = interTransmitDelay,
        // ignore: prefer_initializing_formals
-       _codesAssetPath = codesAssetPath;
+       _indexAssetPath = indexAssetPath;
 
   static const String channelName = 'com.tvbgone/ir';
 
@@ -407,10 +474,15 @@ class IrController extends ChangeNotifier {
   final AssetBundle _assetBundle;
   final Duration _interTransmitDelay;
   final Future<void> Function() _hapticCallback;
-  final String _codesAssetPath;
+  final String _indexAssetPath;
 
-  IrSweepState _state = const IrSweepState.initial();
-  IrSweepState get state => _state;
+  IrState _state = const IrState.initial();
+  IrState get state => _state;
+
+  final Map<String, IrCategoryData> _categoryCache = {};
+  final Map<String, Future<IrCategoryData>> _categoryLoading = {};
+  final Map<String, List<IrSweepEntry>> _sweepCache = {};
+  final Map<String, Future<List<IrSweepEntry>>> _sweepLoading = {};
 
   int _runId = 0;
   bool _disposed = false;
@@ -419,31 +491,38 @@ class IrController extends ChangeNotifier {
   Timer? _delayTimer;
   Completer<void>? _delayCompleter;
 
-  /// Loads `assets/tv_codes.json` in an isolate, checks hardware IR support,
-  /// and filters codes against reported carrier frequencies.
+  IrCategoryData? cachedCategory(String categoryId) =>
+      _categoryCache[categoryId];
+
+  List<IrSweepEntry>? cachedPowerSweep(String categoryId) =>
+      _sweepCache[categoryId];
+
+  bool isFrequencySupported(int frequencyHz) =>
+      _state.isFrequencySupported(frequencyHz);
+
+  /// Queries IR hardware and loads only `assets/ir_db/index.json` for fast launch.
   Future<void> initialize() async {
     _emit(
       _state.copyWith(
         status: IrStatus.initializing,
         clearLastError: true,
-        clearCurrentCode: true,
-        clearLastQuickFireBrand: true,
-        clearActiveSweepMode: true,
+        clearCurrentEntry: true,
+        clearActiveCategory: true,
         currentIndex: 0,
         totalCount: 0,
+        filteredOutCount: 0,
         elapsed: Duration.zero,
-        interTransmitDelay: _interTransmitDelay,
       ),
     );
 
-    List<IrCode> loadedCodes = const [];
+    List<IrCategorySummary> categories = const [];
     String? loadError;
 
     try {
-      final rawJson = await _assetBundle.loadString(_codesAssetPath);
-      loadedCodes = await compute(_parseIrCodesJson, rawJson);
+      final rawIndex = await _assetBundle.loadString(_indexAssetPath);
+      categories = await compute(_parseIndexJson, rawIndex);
     } catch (e) {
-      loadError = 'Failed to load TV IR database: $e';
+      loadError = 'Failed to load IR database index: $e';
     }
 
     var hasEmitter = false;
@@ -468,85 +547,73 @@ class IrController extends ChangeNotifier {
       hardwareError = 'Unable to query Android IR hardware: $e';
     }
 
-    final filteredCodes = _filterCodesByRanges(loadedCodes, ranges);
     final combinedError = loadError ?? hardwareError;
-    final nextState = _state.copyWith(
-      status: loadError != null ? IrStatus.error : IrStatus.idle,
-      isInitialized: true,
-      hasEmitter: hasEmitter,
-      supportedRanges: ranges,
-      allCodes: loadedCodes,
-      supportedCodes: filteredCodes,
-      currentIndex: 0,
-      clearCurrentCode: true,
-      elapsed: Duration.zero,
-      interTransmitDelay: _interTransmitDelay,
-      lastError: combinedError,
-      clearLastError: combinedError == null,
-    );
-
-    _emit(nextState.copyWith(totalCount: nextState.activeModeCodes.length));
-  }
-
-  /// Selects between [IrSweepMode.quickTop25] and [IrSweepMode.fullUniversal].
-  void setSweepMode(IrSweepMode mode) {
-    if (_state.isActive || _state.sweepMode == mode) return;
-    final next = _state.copyWith(sweepMode: mode);
     _emit(
-      next.copyWith(
-        totalCount: next.activeModeCodes.length,
-        currentIndex: 0,
-        clearCurrentCode: true,
-        clearLastQuickFireBrand: true,
-        clearActiveSweepMode: true,
-        status: next.status == IrStatus.completed ? IrStatus.idle : next.status,
-        elapsed: Duration.zero,
+      _state.copyWith(
+        status: loadError != null ? IrStatus.error : IrStatus.idle,
+        isInitialized: true,
+        hasEmitter: hasEmitter,
+        supportedRanges: ranges,
+        categories: categories,
+        lastError: combinedError,
+        clearLastError: combinedError == null,
       ),
     );
   }
 
-  /// Toggles haptic feedback triggered on each IR pulse.
+  /// Lazily parses and caches `assets/ir_db/categories/<categoryId>.json`.
+  Future<IrCategoryData> loadCategory(String categoryId) {
+    final cached = _categoryCache[categoryId];
+    if (cached != null) return Future<IrCategoryData>.value(cached);
+
+    final inFlight = _categoryLoading[categoryId];
+    if (inFlight != null) return inFlight;
+
+    final path = 'assets/ir_db/categories/$categoryId.json';
+    final future = () async {
+      try {
+        final raw = await _assetBundle.loadString(path);
+        final parsed = await compute(_parseCategoryJson, raw);
+        _categoryCache[categoryId] = parsed;
+        return parsed;
+      } finally {
+        _categoryLoading.remove(categoryId);
+      }
+    }();
+    _categoryLoading[categoryId] = future;
+    return future;
+  }
+
+  /// Lazily parses and caches `assets/ir_db/power_sweeps/<categoryId>.json`.
+  Future<List<IrSweepEntry>> loadPowerSweep(String categoryId) {
+    final cached = _sweepCache[categoryId];
+    if (cached != null) return Future<List<IrSweepEntry>>.value(cached);
+
+    final inFlight = _sweepLoading[categoryId];
+    if (inFlight != null) return inFlight;
+
+    final path = 'assets/ir_db/power_sweeps/$categoryId.json';
+    final future = () async {
+      try {
+        final raw = await _assetBundle.loadString(path);
+        final parsed = await compute(_parsePowerSweepJson, raw);
+        _sweepCache[categoryId] = parsed;
+        return parsed;
+      } finally {
+        _sweepLoading.remove(categoryId);
+      }
+    }();
+    _sweepLoading[categoryId] = future;
+    return future;
+  }
+
   void setHapticsEnabled(bool enabled) {
     if (_state.hapticsEnabled == enabled) return;
     _emit(_state.copyWith(hapticsEnabled: enabled));
   }
 
-  /// Starts a cancellable sweep using [mode] (defaults to current `sweepMode`).
-  Future<void> startSweep({IrSweepMode? mode}) async {
-    if (!_state.isInitialized || _state.isActive) return;
-
-    if (!_state.hasEmitter) {
-      _emit(
-        _state.copyWith(
-          status: IrStatus.error,
-          lastError: 'No built-in IR emitter detected on this device.',
-        ),
-      );
-      return;
-    }
-
-    final targetMode = mode ?? _state.sweepMode;
-    final codes = _state.codesForMode(targetMode);
-    if (codes.isEmpty) {
-      _emit(
-        _state.copyWith(
-          status: IrStatus.error,
-          lastError: 'No IR codes match this device\'s carrier frequency range.',
-        ),
-      );
-      return;
-    }
-
-    await _runSequence(
-      codes: codes,
-      mode: IrStatus.sweeping,
-      sweepModeUsed: targetMode,
-      quickFireBrandLabel: null,
-    );
-  }
-
-  /// Immediately fires all supported power codes for a single [brand].
-  Future<void> quickFireBrand(String brand) async {
+  /// Mode 1: Rapidly cycles through deduplicated power codes for [categoryId].
+  Future<void> startCategorySweep(String categoryId) async {
     if (!_state.isInitialized) return;
 
     if (!_state.hasEmitter) {
@@ -559,54 +626,47 @@ class IrController extends ChangeNotifier {
       return;
     }
 
-    final codes = _state.supportedCodesForBrand(brand);
-    if (codes.isEmpty) {
+    if (_state.isSweeping) {
+      _cancelPendingRun();
+    }
+
+    final summary = _state.categories
+        .where((c) => c.id == categoryId)
+        .firstOrNull;
+    final categoryName = summary?.name ?? categoryId;
+
+    List<IrSweepEntry> allEntries;
+    try {
+      allEntries = await loadPowerSweep(categoryId);
+    } catch (e) {
       _emit(
         _state.copyWith(
           status: IrStatus.error,
-          lastError:
-              '$brand codes are outside this device\'s supported kHz range.',
+          lastError: 'Failed to load $categoryName power sweep: $e',
         ),
       );
       return;
     }
 
-    if (_state.isActive) {
-      _cancelPendingRun();
+    final supportedEntries = allEntries
+        .where((e) => _state.isFrequencySupported(e.frequencyHz))
+        .toList(growable: false);
+    final filteredOut = allEntries.length - supportedEntries.length;
+
+    if (supportedEntries.isEmpty) {
+      _emit(
+        _state.copyWith(
+          status: IrStatus.error,
+          activeCategoryId: categoryId,
+          activeCategoryName: categoryName,
+          filteredOutCount: filteredOut,
+          lastError:
+              'No $categoryName power codes match this device\'s carrier kHz ranges.',
+        ),
+      );
+      return;
     }
 
-    await _runSequence(
-      codes: codes,
-      mode: IrStatus.quickFiring,
-      sweepModeUsed: null,
-      quickFireBrandLabel: brand,
-    );
-  }
-
-  /// Immediately cancels any running sweep or quick-fire transmission.
-  void stopSweep() {
-    if (!_state.isActive) return;
-    _cancelPendingRun();
-
-    _emit(
-      _state.copyWith(
-        status: IrStatus.idle,
-        currentIndex: 0,
-        totalCount: _state.activeModeCodes.length,
-        clearCurrentCode: true,
-        clearLastQuickFireBrand: true,
-        clearActiveSweepMode: true,
-        elapsed: Duration.zero,
-      ),
-    );
-  }
-
-  Future<void> _runSequence({
-    required List<IrCode> codes,
-    required IrStatus mode,
-    required IrSweepMode? sweepModeUsed,
-    required String? quickFireBrandLabel,
-  }) async {
     final runId = ++_runId;
     final stopwatch = Stopwatch()..start();
     _stopwatch = stopwatch;
@@ -617,25 +677,23 @@ class IrController extends ChangeNotifier {
     });
 
     String? runError;
-    var abortedByHardware = false;
+    var aborted = false;
 
-    for (var i = 0; i < codes.length; i++) {
+    for (var i = 0; i < supportedEntries.length; i++) {
       if (_isCancelled(runId)) break;
 
-      final code = codes[i];
+      final entry = supportedEntries[i];
       _emit(
         _state.copyWith(
-          status: mode,
-          sweepMode: sweepModeUsed ?? _state.sweepMode,
-          activeSweepMode: sweepModeUsed,
-          clearActiveSweepMode: sweepModeUsed == null,
+          status: IrStatus.sweeping,
+          activeCategoryId: categoryId,
+          activeCategoryName: categoryName,
           currentIndex: i + 1,
-          totalCount: codes.length,
-          currentCode: code,
+          totalCount: supportedEntries.length,
+          filteredOutCount: filteredOut,
+          currentEntry: entry,
           elapsed: stopwatch.elapsed,
           clearLastError: i == 0,
-          lastQuickFireBrand: quickFireBrandLabel,
-          clearLastQuickFireBrand: quickFireBrandLabel == null,
         ),
       );
 
@@ -645,24 +703,23 @@ class IrController extends ChangeNotifier {
 
       try {
         await _channel.invokeMethod<bool>('transmit', <String, Object>{
-          'frequency': code.frequencyHz,
-          'pattern': Int32List.fromList(code.pattern),
+          'frequency': entry.frequencyHz,
+          'pattern': Int32List.fromList(entry.pattern),
         });
       } on PlatformException catch (e) {
         runError = e.message ?? 'Transmit error (${e.code}).';
         if (e.code == 'NO_IR_EMITTER' || e.code == 'PERMISSION_DENIED') {
-          abortedByHardware = true;
+          aborted = true;
           break;
         }
       } on MissingPluginException {
         runError = 'IR platform channel is unavailable on this platform.';
-        abortedByHardware = true;
+        aborted = true;
         break;
       }
 
       if (_isCancelled(runId)) break;
-
-      if (i < codes.length - 1) {
+      if (i < supportedEntries.length - 1) {
         await _cancellableDelay(_interTransmitDelay, runId);
       }
     }
@@ -676,17 +733,96 @@ class IrController extends ChangeNotifier {
 
     _emit(
       _state.copyWith(
-        status: abortedByHardware ? IrStatus.error : IrStatus.completed,
+        status: aborted ? IrStatus.error : IrStatus.completed,
+        activeCategoryId: categoryId,
+        activeCategoryName: categoryName,
         elapsed: stopwatch.elapsed,
-        clearCurrentCode: true,
+        clearCurrentEntry: true,
         lastError: runError,
         clearLastError: runError == null,
-        lastQuickFireBrand: quickFireBrandLabel,
-        clearLastQuickFireBrand: quickFireBrandLabel == null,
-        activeSweepMode: sweepModeUsed,
-        clearActiveSweepMode: sweepModeUsed == null,
-        currentIndex: abortedByHardware ? _state.currentIndex : codes.length,
-        totalCount: codes.length,
+        currentIndex: aborted ? _state.currentIndex : supportedEntries.length,
+        totalCount: supportedEntries.length,
+        filteredOutCount: filteredOut,
+      ),
+    );
+  }
+
+  /// Mode 2: Fires a single remote button command with subtle haptic feedback.
+  Future<bool> transmitCommand(
+    int frequencyHz,
+    List<int> pattern, {
+    String? label,
+  }) async {
+    if (!_state.hasEmitter) {
+      _emit(
+        _state.copyWith(
+          lastError: 'No built-in IR emitter detected on this device.',
+        ),
+      );
+      return false;
+    }
+    if (frequencyHz <= 0 || pattern.isEmpty) {
+      _emit(_state.copyWith(lastError: 'Invalid IR frequency or pattern.'));
+      return false;
+    }
+    if (!_state.isFrequencySupported(frequencyHz)) {
+      _emit(
+        _state.copyWith(
+          lastError:
+              '${_formatKhz(frequencyHz)} is outside this device\'s supported kHz ranges.',
+        ),
+      );
+      return false;
+    }
+
+    if (_state.hapticsEnabled) {
+      unawaited(_triggerHapticSafely());
+    }
+
+    try {
+      final ok =
+          await _channel.invokeMethod<bool>('transmit', <String, Object>{
+            'frequency': frequencyHz,
+            'pattern': Int32List.fromList(pattern),
+          }) ??
+          false;
+      if (ok) {
+        _emit(
+          _state.copyWith(
+            lastSentLabel: label != null
+                ? '$label · ${_formatKhz(frequencyHz)}'
+                : _formatKhz(frequencyHz),
+            clearLastError: true,
+          ),
+        );
+      }
+      return ok;
+    } on PlatformException catch (e) {
+      _emit(
+        _state.copyWith(lastError: e.message ?? 'Transmit error (${e.code}).'),
+      );
+      return false;
+    } on MissingPluginException {
+      _emit(
+        _state.copyWith(
+          lastError: 'IR platform channel is unavailable on this platform.',
+        ),
+      );
+      return false;
+    }
+  }
+
+  /// Cancels any active category power sweep immediately.
+  void stopSweep() {
+    if (!_state.isSweeping) return;
+    _cancelPendingRun();
+    _emit(
+      _state.copyWith(
+        status: IrStatus.idle,
+        currentIndex: 0,
+        totalCount: 0,
+        clearCurrentEntry: true,
+        elapsed: Duration.zero,
       ),
     );
   }
@@ -695,10 +831,7 @@ class IrController extends ChangeNotifier {
     final raw = await _channel.invokeMethod<List<dynamic>>(
       'getCarrierFrequencies',
     );
-    if (raw == null || raw.isEmpty) {
-      return const [];
-    }
-
+    if (raw == null || raw.isEmpty) return const [];
     final ranges = <CarrierFrequencyRange>[];
     for (final entry in raw) {
       if (entry is List && entry.length >= 2) {
@@ -712,20 +845,6 @@ class IrController extends ChangeNotifier {
     return List<CarrierFrequencyRange>.unmodifiable(ranges);
   }
 
-  List<IrCode> _filterCodesByRanges(
-    List<IrCode> codes,
-    List<CarrierFrequencyRange> ranges,
-  ) {
-    if (ranges.isEmpty) {
-      return codes;
-    }
-    return List<IrCode>.unmodifiable(
-      codes.where(
-        (code) => ranges.any((range) => range.contains(code.frequencyHz)),
-      ),
-    );
-  }
-
   Future<void> _cancellableDelay(Duration duration, int runId) {
     if (_isCancelled(runId) || duration <= Duration.zero) {
       return Future<void>.value();
@@ -735,12 +854,8 @@ class IrController extends ChangeNotifier {
     _delayTimer?.cancel();
     _delayTimer = Timer(duration, () {
       _delayTimer = null;
-      if (!completer.isCompleted) {
-        completer.complete();
-      }
-      if (identical(_delayCompleter, completer)) {
-        _delayCompleter = null;
-      }
+      if (!completer.isCompleted) completer.complete();
+      if (identical(_delayCompleter, completer)) _delayCompleter = null;
     });
     return completer.future;
   }
@@ -755,9 +870,7 @@ class IrController extends ChangeNotifier {
     _delayTimer = null;
     final completer = _delayCompleter;
     _delayCompleter = null;
-    if (completer != null && !completer.isCompleted) {
-      completer.complete();
-    }
+    if (completer != null && !completer.isCompleted) completer.complete();
   }
 
   Future<void> _triggerHapticSafely() async {
@@ -770,9 +883,9 @@ class IrController extends ChangeNotifier {
 
   bool _isCancelled(int runId) => _disposed || runId != _runId;
 
-  void _emit(IrSweepState nextState) {
+  void _emit(IrState next) {
     if (_disposed) return;
-    _state = nextState;
+    _state = next;
     notifyListeners();
   }
 

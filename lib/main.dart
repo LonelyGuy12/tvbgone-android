@@ -1,5 +1,3 @@
-import 'dart:math' as math;
-
 import 'package:flutter/services.dart';
 import 'package:material_ui/material_ui.dart';
 
@@ -15,7 +13,7 @@ void main() {
       systemNavigationBarIconBrightness: Brightness.light,
     ),
   );
-  runApp(const TvBGoneApp());
+  runApp(const UniversalIrApp());
 }
 
 abstract final class _Palette {
@@ -31,8 +29,25 @@ abstract final class _Palette {
   static const Color textMuted = Color(0xFF5C677D);
 }
 
-class TvBGoneApp extends StatelessWidget {
-  const TvBGoneApp({super.key, this.controller});
+IconData _categoryIcon(String key) {
+  return switch (key) {
+    'tv' => Icons.tv_rounded,
+    'ac_unit' => Icons.ac_unit_rounded,
+    'videocam' => Icons.video_camera_back_rounded,
+    'speaker' => Icons.speaker_group_rounded,
+    'wind_power' => Icons.air_rounded,
+    'lightbulb' => Icons.lightbulb_rounded,
+    'router' => Icons.settings_input_hdmi_rounded,
+    'album' => Icons.album_rounded,
+    'photo_camera' => Icons.photo_camera_rounded,
+    'air' => Icons.local_fire_department_rounded,
+    'monitor' => Icons.desktop_windows_rounded,
+    _ => Icons.devices_other_rounded,
+  };
+}
+
+class UniversalIrApp extends StatelessWidget {
+  const UniversalIrApp({super.key, this.controller});
 
   final IrController? controller;
 
@@ -51,7 +66,7 @@ class TvBGoneApp extends StatelessWidget {
     );
 
     return MaterialApp(
-      title: 'TV-B-Gone',
+      title: 'Universal IR & TV-B-Gone',
       debugShowCheckedModeBanner: false,
       themeMode: ThemeMode.dark,
       darkTheme: ThemeData(
@@ -59,6 +74,12 @@ class TvBGoneApp extends StatelessWidget {
         brightness: Brightness.dark,
         colorScheme: colorScheme,
         scaffoldBackgroundColor: _Palette.background,
+        appBarTheme: const AppBarTheme(
+          backgroundColor: _Palette.background,
+          foregroundColor: _Palette.textPrimary,
+          surfaceTintColor: Colors.transparent,
+          elevation: 0,
+        ),
         snackBarTheme: SnackBarThemeData(
           backgroundColor: _Palette.surfaceElevated,
           contentTextStyle: const TextStyle(color: _Palette.textPrimary),
@@ -69,124 +90,53 @@ class TvBGoneApp extends StatelessWidget {
           ),
         ),
       ),
-      home: TvBGoneHomePage(controller: controller),
+      home: HomePage(controller: controller),
     );
   }
 }
 
-class TvBGoneHomePage extends StatefulWidget {
-  const TvBGoneHomePage({super.key, this.controller});
+// ---------------------------------------------------------------------------
+// Screen 1: Home Grid of Device Categories (loaded from index.json)
+// ---------------------------------------------------------------------------
+
+class HomePage extends StatefulWidget {
+  const HomePage({super.key, this.controller});
 
   final IrController? controller;
 
   @override
-  State<TvBGoneHomePage> createState() => _TvBGoneHomePageState();
+  State<HomePage> createState() => _HomePageState();
 }
 
-class _TvBGoneHomePageState extends State<TvBGoneHomePage>
-    with SingleTickerProviderStateMixin {
+class _HomePageState extends State<HomePage> {
   late final IrController _controller;
   late final bool _ownsController;
-  late final AnimationController _pulseController;
-  final TextEditingController _searchController = TextEditingController();
-  bool _showDetails = false;
-  String _searchQuery = '';
 
   @override
   void initState() {
     super.initState();
     _ownsController = widget.controller == null;
     _controller = widget.controller ?? IrController();
-    _pulseController = AnimationController(
-      vsync: this,
-      duration: const Duration(milliseconds: 1100),
-    );
-    _controller.addListener(_syncPulseAnimation);
-    _searchController.addListener(_onSearchChanged);
     if (!_controller.state.isInitialized) {
       _controller.initialize();
-    } else {
-      _syncPulseAnimation();
-    }
-  }
-
-  void _onSearchChanged() {
-    final next = _searchController.text;
-    if (next != _searchQuery) {
-      setState(() => _searchQuery = next);
-    }
-  }
-
-  void _syncPulseAnimation() {
-    if (_controller.state.isActive) {
-      if (!_pulseController.isAnimating) {
-        _pulseController.repeat(reverse: true);
-      }
-    } else if (_pulseController.isAnimating) {
-      _pulseController
-        ..stop()
-        ..value = 0;
     }
   }
 
   @override
   void dispose() {
-    _searchController.removeListener(_onSearchChanged);
-    _searchController.dispose();
-    _controller.removeListener(_syncPulseAnimation);
-    _pulseController.dispose();
     if (_ownsController) {
       _controller.dispose();
     }
     super.dispose();
   }
 
-  Future<void> _onToggleSweep() async {
-    final state = _controller.state;
-    if (state.isActive) {
-      _controller.stopSweep();
-      return;
-    }
-    if (!state.hasEmitter) {
-      _showSnackBar('No built-in IR blaster detected on this device.');
-      return;
-    }
-    if (state.activeModeCodes.isEmpty) {
-      _showSnackBar('No IR codes match this device\'s carrier frequency range.');
-      return;
-    }
-    await _controller.startSweep();
-  }
-
-  Future<void> _onQuickFire(String brand) async {
-    final state = _controller.state;
-    if (!state.hasEmitter) {
-      _showSnackBar('No IR emitter available to fire $brand.');
-      return;
-    }
-    if (state.supportedCodesForBrand(brand).isEmpty) {
-      _showSnackBar(
-        '$brand carrier frequency is outside supported hardware ranges.',
-      );
-      return;
-    }
-    await _controller.quickFireBrand(brand);
-  }
-
-  Future<void> _onRunFullSweep() async {
-    final state = _controller.state;
-    if (!state.hasEmitter) {
-      _showSnackBar('No built-in IR blaster detected on this device.');
-      return;
-    }
-    _controller.setSweepMode(IrSweepMode.fullUniversal);
-    await _controller.startSweep(mode: IrSweepMode.fullUniversal);
-  }
-
-  void _showSnackBar(String message) {
-    ScaffoldMessenger.of(context)
-      ..hideCurrentSnackBar()
-      ..showSnackBar(SnackBar(content: Text(message)));
+  void _openCategory(IrCategorySummary summary) {
+    Navigator.of(context).push(
+      MaterialPageRoute<void>(
+        builder: (_) =>
+            CategoryPage(summary: summary, controller: _controller),
+      ),
+    );
   }
 
   @override
@@ -198,7 +148,6 @@ class _TvBGoneHomePageState extends State<TvBGoneHomePage>
           listenable: _controller,
           builder: (context, _) {
             final state = _controller.state;
-            final filteredBrands = state.filterBrands(_searchQuery);
 
             return CustomScrollView(
               slivers: [
@@ -208,7 +157,7 @@ class _TvBGoneHomePageState extends State<TvBGoneHomePage>
                     child: Column(
                       crossAxisAlignment: CrossAxisAlignment.stretch,
                       children: [
-                        _HeaderBar(
+                        _HomeHeader(
                           hapticsEnabled: state.hapticsEnabled,
                           onToggleHaptics: () => _controller.setHapticsEnabled(
                             !state.hapticsEnabled,
@@ -216,114 +165,65 @@ class _TvBGoneHomePageState extends State<TvBGoneHomePage>
                         ),
                         const SizedBox(height: 14),
                         _HardwareStatusBanner(state: state),
-                        const SizedBox(height: 18),
-                        _SweepModeSelector(
-                          state: state,
-                          onModeChanged: _controller.setSweepMode,
-                        ),
-                        const SizedBox(height: 22),
-                        Center(
-                          child: _PowerSweepButton(
-                            state: state,
-                            pulseAnimation: _pulseController,
-                            onPressed: _onToggleSweep,
-                          ),
-                        ),
+                        if (state.categories.isNotEmpty) ...[
+                          const SizedBox(height: 16),
+                          _DatabaseSummaryStrip(state: state),
+                        ],
                         const SizedBox(height: 20),
-                        _LiveReadoutCard(state: state),
-                        const SizedBox(height: 26),
-                        _QuickFireSectionHeader(
-                          filteredCount: filteredBrands.length,
-                          totalBrands: state.uniqueBrands.length,
-                          showDetails: _showDetails,
-                          onToggleDetails: () =>
-                              setState(() => _showDetails = !_showDetails),
-                        ),
-                        const SizedBox(height: 10),
-                        _BrandSearchField(
-                          controller: _searchController,
-                          hasText: _searchQuery.isNotEmpty,
-                          onClear: () => _searchController.clear(),
+                        const Text(
+                          'DEVICE CATEGORIES',
+                          style: TextStyle(
+                            color: _Palette.textSecondary,
+                            fontSize: 12,
+                            fontWeight: FontWeight.w700,
+                            letterSpacing: 1.4,
+                          ),
                         ),
                         const SizedBox(height: 12),
                       ],
                     ),
                   ),
                 ),
-                if (state.allCodes.isEmpty && !state.isInitialized)
-                  const SliverToBoxAdapter(child: _EmptyLoadingPlaceholder())
-                else if (state.allCodes.isEmpty)
-                  const SliverPadding(
-                    padding: EdgeInsets.fromLTRB(20, 0, 20, 28),
-                    sliver: SliverToBoxAdapter(child: _EmptyDatabaseNotice()),
-                  )
-                else if (filteredBrands.isEmpty)
-                  SliverPadding(
-                    padding: const EdgeInsets.fromLTRB(20, 0, 20, 28),
-                    sliver: SliverToBoxAdapter(
-                      child: _NoSearchMatchesCard(
-                        query: _searchQuery.trim(),
-                        hasUniversalFallback: state
-                            .supportedCodesForBrand('TV-B-Gone (NA/Asia)')
-                            .isNotEmpty,
-                        onClearSearch: () => _searchController.clear(),
-                        onRunFullSweep: _onRunFullSweep,
-                        onFireNaAsia: () => _onQuickFire('TV-B-Gone (NA/Asia)'),
+                if (!state.isInitialized)
+                  const SliverFillRemaining(
+                    hasScrollBody: false,
+                    child: Center(
+                      child: CircularProgressIndicator(
+                        color: _Palette.ready,
+                        strokeWidth: 2.5,
                       ),
                     ),
                   )
-                else if (_showDetails)
+                else if (state.categories.isEmpty)
                   SliverPadding(
-                    padding: const EdgeInsets.fromLTRB(20, 0, 20, 28),
-                    sliver: SliverList.builder(
-                      itemCount: filteredBrands.length,
-                      itemBuilder: (context, index) {
-                        final brand = filteredBrands[index];
-                        return Padding(
-                          padding: const EdgeInsets.only(bottom: 10),
-                          child: _BrandDetailTile(
-                            brand: brand,
-                            aliasMatch: state.matchedAliasFor(
-                              brand,
-                              _searchQuery,
-                            ),
-                            allCodes: state.allCodesForBrand(brand),
-                            supportedCodes: state.supportedCodesForBrand(brand),
-                            hasEmitter: state.hasEmitter,
-                            isFiringNow:
-                                state.isActive && state.currentBrand == brand,
-                            onTap: () => _onQuickFire(brand),
-                          ),
-                        );
-                      },
+                    padding: const EdgeInsets.all(20),
+                    sliver: SliverToBoxAdapter(
+                      child: _ErrorNotice(
+                        message:
+                            state.lastError ??
+                            'No compiled categories found in assets/ir_db/index.json.',
+                      ),
                     ),
                   )
                 else
                   SliverPadding(
                     padding: const EdgeInsets.fromLTRB(20, 0, 20, 28),
-                    sliver: SliverToBoxAdapter(
-                      child: Wrap(
-                        spacing: 10,
-                        runSpacing: 10,
-                        children: [
-                          for (final brand in filteredBrands)
-                            _BrandChipButton(
-                              brand: brand,
-                              aliasMatch: state.matchedAliasFor(
-                                brand,
-                                _searchQuery,
-                              ),
-                              allCodes: state.allCodesForBrand(brand),
-                              supportedCodes: state.supportedCodesForBrand(
-                                brand,
-                              ),
-                              hasEmitter: state.hasEmitter,
-                              isFiringNow:
-                                  state.isActive && state.currentBrand == brand,
-                              onTap: () => _onQuickFire(brand),
-                            ),
-                        ],
-                      ),
+                    sliver: SliverGrid(
+                      delegate: SliverChildBuilderDelegate((context, index) {
+                        final cat = state.categories[index];
+                        return _CategoryCard(
+                          summary: cat,
+                          isSweeping: state.isSweepingCategory(cat.id),
+                          onTap: () => _openCategory(cat),
+                        );
+                      }, childCount: state.categories.length),
+                      gridDelegate:
+                          const SliverGridDelegateWithFixedCrossAxisCount(
+                            crossAxisCount: 2,
+                            mainAxisSpacing: 12,
+                            crossAxisSpacing: 12,
+                            childAspectRatio: 1.12,
+                          ),
                     ),
                   ),
               ],
@@ -335,8 +235,8 @@ class _TvBGoneHomePageState extends State<TvBGoneHomePage>
   }
 }
 
-class _HeaderBar extends StatelessWidget {
-  const _HeaderBar({
+class _HomeHeader extends StatelessWidget {
+  const _HomeHeader({
     required this.hapticsEnabled,
     required this.onToggleHaptics,
   });
@@ -349,17 +249,17 @@ class _HeaderBar extends StatelessWidget {
     return Row(
       children: [
         Container(
-          width: 36,
-          height: 36,
+          width: 40,
+          height: 40,
           decoration: BoxDecoration(
             color: _Palette.active.withValues(alpha: 0.14),
-            borderRadius: BorderRadius.circular(11),
+            borderRadius: BorderRadius.circular(12),
             border: Border.all(color: _Palette.active.withValues(alpha: 0.35)),
           ),
           child: const Icon(
             Icons.settings_remote_rounded,
             color: _Palette.active,
-            size: 20,
+            size: 22,
           ),
         ),
         const SizedBox(width: 12),
@@ -368,16 +268,16 @@ class _HeaderBar extends StatelessWidget {
             crossAxisAlignment: CrossAxisAlignment.start,
             children: [
               Text(
-                'TV-B-Gone',
+                'Universal IR',
                 style: TextStyle(
                   color: _Palette.textPrimary,
-                  fontSize: 20,
+                  fontSize: 21,
                   fontWeight: FontWeight.w700,
                   letterSpacing: -0.3,
                 ),
               ),
               Text(
-                'Universal IR Power Sweep',
+                'TV-B-Gone & Multi-Device Blaster',
                 style: TextStyle(
                   color: _Palette.textSecondary,
                   fontSize: 12,
@@ -387,56 +287,47 @@ class _HeaderBar extends StatelessWidget {
             ],
           ),
         ),
-        Tooltip(
-          message: hapticsEnabled ? 'Haptics on' : 'Haptics off',
-          child: Material(
-            color: _Palette.surface,
-            shape: RoundedRectangleBorder(
-              borderRadius: BorderRadius.circular(12),
-              side: BorderSide(
-                color: hapticsEnabled
-                    ? _Palette.ready.withValues(alpha: 0.45)
-                    : _Palette.border,
-              ),
-            ),
-            child: InkWell(
-              onTap: onToggleHaptics,
-              borderRadius: BorderRadius.circular(12),
-              child: Padding(
-                padding: const EdgeInsets.symmetric(
-                  horizontal: 10,
-                  vertical: 8,
-                ),
-                child: Row(
-                  mainAxisSize: MainAxisSize.min,
-                  children: [
-                    Icon(
-                      hapticsEnabled
-                          ? Icons.vibration_rounded
-                          : Icons.do_not_disturb_on_outlined,
-                      size: 16,
-                      color: hapticsEnabled
-                          ? _Palette.ready
-                          : _Palette.textMuted,
-                    ),
-                    const SizedBox(width: 5),
-                    Text(
-                      hapticsEnabled ? 'Haptics' : 'Muted',
-                      style: TextStyle(
-                        fontSize: 12,
-                        fontWeight: FontWeight.w600,
-                        color: hapticsEnabled
-                            ? _Palette.textPrimary
-                            : _Palette.textMuted,
-                      ),
-                    ),
-                  ],
-                ),
-              ),
+        _HapticsChip(enabled: hapticsEnabled, onTap: onToggleHaptics),
+      ],
+    );
+  }
+}
+
+class _HapticsChip extends StatelessWidget {
+  const _HapticsChip({required this.enabled, required this.onTap});
+
+  final bool enabled;
+  final VoidCallback onTap;
+
+  @override
+  Widget build(BuildContext context) {
+    return Tooltip(
+      message: enabled ? 'Haptics on' : 'Haptics off',
+      child: Material(
+        color: _Palette.surface,
+        shape: RoundedRectangleBorder(
+          borderRadius: BorderRadius.circular(12),
+          side: BorderSide(
+            color: enabled
+                ? _Palette.ready.withValues(alpha: 0.45)
+                : _Palette.border,
+          ),
+        ),
+        child: InkWell(
+          onTap: onTap,
+          borderRadius: BorderRadius.circular(12),
+          child: Padding(
+            padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 8),
+            child: Icon(
+              enabled
+                  ? Icons.vibration_rounded
+                  : Icons.do_not_disturb_on_outlined,
+              size: 18,
+              color: enabled ? _Palette.ready : _Palette.textMuted,
             ),
           ),
         ),
-      ],
+      ),
     );
   }
 }
@@ -444,40 +335,38 @@ class _HeaderBar extends StatelessWidget {
 class _HardwareStatusBanner extends StatelessWidget {
   const _HardwareStatusBanner({required this.state});
 
-  final IrSweepState state;
+  final IrState state;
 
   @override
   Widget build(BuildContext context) {
     final isChecking = !state.isInitialized;
     final hasEmitter = state.hasEmitter;
-
-    final accentColor = isChecking
+    final accent = isChecking
         ? _Palette.textSecondary
         : (hasEmitter ? _Palette.ready : _Palette.warning);
-    final headline = isChecking
+    final title = isChecking
         ? 'Checking IR hardware…'
         : (hasEmitter ? 'IR Emitter Detected' : 'No IR Emitter Detected');
     final subtitle = isChecking
         ? 'Querying ConsumerIrManager carrier ranges'
         : (hasEmitter
               ? 'Carrier ranges: ${state.formattedFrequencyRanges}'
-              : 'Built-in IR blaster not found — previewing code database');
+              : 'Preview mode — browse remotes without a built-in IR blaster');
 
     return Container(
       padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 12),
       decoration: BoxDecoration(
-        color: accentColor.withValues(alpha: 0.08),
+        color: accent.withValues(alpha: 0.08),
         borderRadius: BorderRadius.circular(16),
-        border: Border.all(color: accentColor.withValues(alpha: 0.28)),
+        border: Border.all(color: accent.withValues(alpha: 0.28)),
       ),
       child: Row(
-        crossAxisAlignment: CrossAxisAlignment.center,
         children: [
           Container(
-            width: 38,
-            height: 38,
+            width: 36,
+            height: 36,
             decoration: BoxDecoration(
-              color: accentColor.withValues(alpha: 0.14),
+              color: accent.withValues(alpha: 0.14),
               shape: BoxShape.circle,
             ),
             child: Icon(
@@ -486,8 +375,8 @@ class _HardwareStatusBanner extends StatelessWidget {
                   : (hasEmitter
                         ? Icons.sensors_rounded
                         : Icons.sensors_off_rounded),
-              color: accentColor,
-              size: 20,
+              color: accent,
+              size: 19,
             ),
           ),
           const SizedBox(width: 12),
@@ -496,12 +385,11 @@ class _HardwareStatusBanner extends StatelessWidget {
               crossAxisAlignment: CrossAxisAlignment.start,
               children: [
                 Text(
-                  headline,
+                  title,
                   style: TextStyle(
-                    color: accentColor,
+                    color: accent,
                     fontSize: 13.5,
                     fontWeight: FontWeight.w700,
-                    letterSpacing: 0.1,
                   ),
                 ),
                 const SizedBox(height: 2),
@@ -509,594 +397,76 @@ class _HardwareStatusBanner extends StatelessWidget {
                   subtitle,
                   style: const TextStyle(
                     color: _Palette.textSecondary,
-                    fontSize: 12,
+                    fontSize: 11.5,
                     height: 1.3,
                   ),
                 ),
               ],
             ),
           ),
-          if (state.filteredOutCount > 0) ...[
-            const SizedBox(width: 8),
-            Container(
-              padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
-              decoration: BoxDecoration(
-                color: _Palette.surface,
-                borderRadius: BorderRadius.circular(8),
-                border: Border.all(color: _Palette.border),
-              ),
-              child: Text(
-                '${state.filteredOutCount} filtered',
-                style: const TextStyle(
-                  color: _Palette.textSecondary,
-                  fontSize: 11,
-                  fontWeight: FontWeight.w600,
-                ),
-              ),
-            ),
-          ],
         ],
       ),
     );
   }
 }
 
-class _SweepModeSelector extends StatelessWidget {
-  const _SweepModeSelector({required this.state, required this.onModeChanged});
+class _DatabaseSummaryStrip extends StatelessWidget {
+  const _DatabaseSummaryStrip({required this.state});
 
-  final IrSweepState state;
-  final ValueChanged<IrSweepMode> onModeChanged;
-
-  @override
-  Widget build(BuildContext context) {
-    final quickCount = state.quickSweepCodes.length;
-    final quickSec = state.estimatedSecondsForMode(IrSweepMode.quickTop25);
-    final fullCount = state.supportedCodes.length;
-    final fullSec = state.estimatedSecondsForMode(IrSweepMode.fullUniversal);
-
-    return Opacity(
-      opacity: state.isActive ? 0.55 : 1.0,
-      child: Container(
-        padding: const EdgeInsets.all(4),
-        decoration: BoxDecoration(
-          color: _Palette.surface,
-          borderRadius: BorderRadius.circular(14),
-          border: Border.all(color: _Palette.border),
-        ),
-        child: Row(
-          children: [
-            Expanded(
-              child: _ModeOption(
-                selected: state.sweepMode == IrSweepMode.quickTop25,
-                enabled: !state.isActive,
-                icon: Icons.flash_on_rounded,
-                title: 'Quick Sweep',
-                subtitle: quickCount > 0
-                    ? 'Top $quickCount · ~$quickSec s'
-                    : 'Top 25 brands',
-                onTap: () => onModeChanged(IrSweepMode.quickTop25),
-              ),
-            ),
-            const SizedBox(width: 4),
-            Expanded(
-              child: _ModeOption(
-                selected: state.sweepMode == IrSweepMode.fullUniversal,
-                enabled: !state.isActive,
-                icon: Icons.public_rounded,
-                title: 'Full Universal',
-                subtitle: fullCount > 0
-                    ? '$fullCount codes · ~$fullSec s'
-                    : 'All codes',
-                onTap: () => onModeChanged(IrSweepMode.fullUniversal),
-              ),
-            ),
-          ],
-        ),
-      ),
-    );
-  }
-}
-
-class _ModeOption extends StatelessWidget {
-  const _ModeOption({
-    required this.selected,
-    required this.enabled,
-    required this.icon,
-    required this.title,
-    required this.subtitle,
-    required this.onTap,
-  });
-
-  final bool selected;
-  final bool enabled;
-  final IconData icon;
-  final String title;
-  final String subtitle;
-  final VoidCallback onTap;
+  final IrState state;
 
   @override
   Widget build(BuildContext context) {
-    final accent = selected ? _Palette.ready : _Palette.textMuted;
-    return Material(
-      color: selected ? _Palette.surfaceElevated : Colors.transparent,
-      borderRadius: BorderRadius.circular(10),
-      child: InkWell(
-        onTap: enabled ? onTap : null,
-        borderRadius: BorderRadius.circular(10),
-        child: Container(
-          padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 9),
-          decoration: BoxDecoration(
-            borderRadius: BorderRadius.circular(10),
-            border: Border.all(
-              color: selected
-                  ? _Palette.ready.withValues(alpha: 0.45)
-                  : Colors.transparent,
-            ),
-          ),
-          child: Row(
-            mainAxisAlignment: MainAxisAlignment.center,
-            children: [
-              Icon(icon, size: 16, color: accent),
-              const SizedBox(width: 6),
-              Flexible(
-                child: Column(
-                  crossAxisAlignment: CrossAxisAlignment.start,
-                  mainAxisSize: MainAxisSize.min,
-                  children: [
-                    Text(
-                      title,
-                      overflow: TextOverflow.ellipsis,
-                      style: TextStyle(
-                        color: selected
-                            ? _Palette.textPrimary
-                            : _Palette.textSecondary,
-                        fontSize: 12.5,
-                        fontWeight: FontWeight.w700,
-                      ),
-                    ),
-                    Text(
-                      subtitle,
-                      overflow: TextOverflow.ellipsis,
-                      style: const TextStyle(
-                        color: _Palette.textMuted,
-                        fontSize: 10.5,
-                        fontWeight: FontWeight.w500,
-                      ),
-                    ),
-                  ],
-                ),
-              ),
-            ],
-          ),
-        ),
-      ),
-    );
-  }
-}
-
-class _PowerSweepButton extends StatelessWidget {
-  const _PowerSweepButton({
-    required this.state,
-    required this.pulseAnimation,
-    required this.onPressed,
-  });
-
-  final IrSweepState state;
-  final Animation<double> pulseAnimation;
-  final VoidCallback onPressed;
-
-  @override
-  Widget build(BuildContext context) {
-    final isActive = state.isActive;
-    final activeCodes = state.activeModeCodes;
-    final canSweep = state.hasEmitter && activeCodes.isNotEmpty;
-    final targetProgress = isActive
-        ? state.progress
-        : (state.status == IrStatus.completed ? 1.0 : 0.0);
-    final ringColor = isActive
-        ? _Palette.active
-        : (state.status == IrStatus.completed
-              ? _Palette.ready
-              : (canSweep ? _Palette.ready : _Palette.textMuted));
-
-    return SizedBox(
-      width: 236,
-      height: 236,
-      child: Stack(
-        alignment: Alignment.center,
-        children: [
-          AnimatedBuilder(
-            animation: pulseAnimation,
-            builder: (context, _) {
-              final pulse = isActive ? pulseAnimation.value : 0.0;
-              return Container(
-                width: 204 + (pulse * 26),
-                height: 204 + (pulse * 26),
-                decoration: BoxDecoration(
-                  shape: BoxShape.circle,
-                  border: Border.all(
-                    color: _Palette.active.withValues(
-                      alpha: isActive ? (0.36 * (1 - pulse)) : 0,
-                    ),
-                    width: 2,
-                  ),
-                ),
-              );
-            },
-          ),
-          TweenAnimationBuilder<double>(
-            tween: Tween<double>(end: targetProgress),
-            duration: const Duration(milliseconds: 220),
-            curve: Curves.easeOutCubic,
-            builder: (context, animatedProgress, _) {
-              return CustomPaint(
-                size: const Size.square(214),
-                painter: _SweepRingPainter(
-                  progress: animatedProgress,
-                  trackColor: _Palette.border,
-                  progressColor: ringColor,
-                  strokeWidth: 7,
-                ),
-              );
-            },
-          ),
-          AnimatedContainer(
-            duration: const Duration(milliseconds: 200),
-            width: 170,
-            height: 170,
-            decoration: BoxDecoration(
-              shape: BoxShape.circle,
-              gradient: RadialGradient(
-                center: const Alignment(0, -0.35),
-                radius: 0.9,
-                colors: isActive
-                    ? const [Color(0xFFFF616F), Color(0xFFC92838)]
-                    : (canSweep
-                          ? const [Color(0xFF1E293B), Color(0xFF111621)]
-                          : const [Color(0xFF171C26), Color(0xFF10141C)]),
-              ),
-              border: Border.all(
-                color: isActive
-                    ? const Color(0xFFFF8591)
-                    : (canSweep
-                          ? _Palette.ready.withValues(alpha: 0.35)
-                          : _Palette.border),
-                width: 1.5,
-              ),
-              boxShadow: [
-                BoxShadow(
-                  color: isActive
-                      ? _Palette.active.withValues(alpha: 0.38)
-                      : Colors.black.withValues(alpha: 0.5),
-                  blurRadius: isActive ? 34 : 22,
-                  spreadRadius: isActive ? 2 : 0,
-                  offset: const Offset(0, 8),
-                ),
-              ],
-            ),
-            child: Material(
-              color: Colors.transparent,
-              shape: const CircleBorder(),
-              child: InkWell(
-                onTap: onPressed,
-                customBorder: const CircleBorder(),
-                splashColor: Colors.white.withValues(alpha: 0.14),
-                highlightColor: Colors.white.withValues(alpha: 0.08),
-                child: Column(
-                  mainAxisAlignment: MainAxisAlignment.center,
-                  children: [
-                    Icon(
-                      isActive
-                          ? Icons.stop_rounded
-                          : Icons.power_settings_new_rounded,
-                      size: 50,
-                      color: isActive
-                          ? Colors.white
-                          : (canSweep
-                                ? _Palette.textPrimary
-                                : _Palette.textMuted),
-                    ),
-                    const SizedBox(height: 6),
-                    Text(
-                      isActive ? 'STOP SWEEP' : 'POWER SWEEP',
-                      style: TextStyle(
-                        color: isActive
-                            ? Colors.white
-                            : (canSweep
-                                  ? _Palette.textPrimary
-                                  : _Palette.textSecondary),
-                        fontSize: 14.5,
-                        fontWeight: FontWeight.w800,
-                        letterSpacing: 1.1,
-                      ),
-                    ),
-                    const SizedBox(height: 3),
-                    Text(
-                      isActive
-                          ? 'Tap to cancel'
-                          : (canSweep
-                                ? (state.sweepMode == IrSweepMode.quickTop25
-                                      ? '${activeCodes.length} top brands ready'
-                                      : '${activeCodes.length} codes ready')
-                                : 'No IR emitter'),
-                      style: TextStyle(
-                        color: isActive
-                            ? Colors.white.withValues(alpha: 0.85)
-                            : _Palette.textMuted,
-                        fontSize: 11,
-                        fontWeight: FontWeight.w500,
-                      ),
-                    ),
-                  ],
-                ),
-              ),
-            ),
-          ),
-        ],
-      ),
-    );
-  }
-}
-
-class _SweepRingPainter extends CustomPainter {
-  const _SweepRingPainter({
-    required this.progress,
-    required this.trackColor,
-    required this.progressColor,
-    required this.strokeWidth,
-  });
-
-  final double progress;
-  final Color trackColor;
-  final Color progressColor;
-  final double strokeWidth;
-
-  @override
-  void paint(Canvas canvas, Size size) {
-    final center = size.center(Offset.zero);
-    final radius = (size.shortestSide - strokeWidth) / 2;
-    final rect = Rect.fromCircle(center: center, radius: radius);
-
-    final trackPaint = Paint()
-      ..color = trackColor
-      ..style = PaintingStyle.stroke
-      ..strokeWidth = strokeWidth
-      ..strokeCap = StrokeCap.round;
-
-    canvas.drawCircle(center, radius, trackPaint);
-
-    if (progress <= 0) return;
-
-    final sweepPaint = Paint()
-      ..color = progressColor
-      ..style = PaintingStyle.stroke
-      ..strokeWidth = strokeWidth
-      ..strokeCap = StrokeCap.round;
-
-    canvas.drawArc(
-      rect,
-      -math.pi / 2,
-      2 * math.pi * progress.clamp(0.0, 1.0),
-      false,
-      sweepPaint,
-    );
-  }
-
-  @override
-  bool shouldRepaint(_SweepRingPainter oldDelegate) {
-    return oldDelegate.progress != progress ||
-        oldDelegate.progressColor != progressColor ||
-        oldDelegate.trackColor != trackColor ||
-        oldDelegate.strokeWidth != strokeWidth;
-  }
-}
-
-class _LiveReadoutCard extends StatelessWidget {
-  const _LiveReadoutCard({required this.state});
-
-  final IrSweepState state;
-
-  @override
-  Widget build(BuildContext context) {
-    final code = state.currentCode;
-    final isActive = state.isActive;
-
-    final String primaryLine;
-    final String protocolLine;
-    if (isActive && code != null) {
-      primaryLine =
-          'Transmitting: ${code.brand} (${state.currentIndex}/${state.totalCount})';
-      protocolLine = '${code.protocol} · ${code.formattedKhz}';
-    } else if (state.status == IrStatus.completed) {
-      final modeLabel = state.activeSweepMode == IrSweepMode.quickTop25
-          ? 'Quick Sweep'
-          : (state.activeSweepMode == IrSweepMode.fullUniversal
-                ? 'Full Sweep'
-                : state.lastQuickFireBrand ?? 'Sweep');
-      primaryLine =
-          'Sent: $modeLabel (${state.currentIndex}/${state.totalCount})';
-      protocolLine = 'Completed in ${state.formattedElapsed}';
-    } else if (!state.isInitialized) {
-      primaryLine = 'Loading IR code database…';
-      protocolLine = 'Decoding universal power table in background isolate';
-    } else if (!state.hasEmitter) {
-      primaryLine = 'Preview Mode · ${state.allCodes.length} codes loaded';
-      protocolLine = 'Connect or use a device with a built-in IR blaster';
-    } else {
-      final modeCount = state.activeModeCodes.length;
-      final est = state.estimatedSecondsForMode(state.sweepMode);
-      final modeText = state.sweepMode == IrSweepMode.quickTop25
-          ? 'Quick Sweep · Top $modeCount brands (~$est s)'
-          : 'Full Universal · $modeCount codes (~$est s)';
-      primaryLine = modeText;
-      protocolLine = '150 ms spacing · ${state.uniqueBrands.length} groups';
-    }
-
     return Container(
-      padding: const EdgeInsets.all(16),
+      padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 10),
       decoration: BoxDecoration(
         color: _Palette.surface,
-        borderRadius: BorderRadius.circular(18),
-        border: Border.all(
-          color: isActive
-              ? _Palette.active.withValues(alpha: 0.45)
-              : _Palette.border,
-        ),
+        borderRadius: BorderRadius.circular(14),
+        border: Border.all(color: _Palette.border),
       ),
-      child: Column(
-        crossAxisAlignment: CrossAxisAlignment.start,
+      child: Row(
+        mainAxisAlignment: MainAxisAlignment.spaceBetween,
         children: [
-          Row(
-            children: [
-              Container(
-                width: 8,
-                height: 8,
-                decoration: BoxDecoration(
-                  shape: BoxShape.circle,
-                  color: isActive
-                      ? _Palette.active
-                      : (state.status == IrStatus.completed
-                            ? _Palette.ready
-                            : _Palette.textMuted),
-                ),
-              ),
-              const SizedBox(width: 10),
-              Expanded(
-                child: Text(
-                  primaryLine,
-                  style: const TextStyle(
-                    color: _Palette.textPrimary,
-                    fontSize: 14,
-                    fontWeight: FontWeight.w700,
-                  ),
-                ),
-              ),
-              const SizedBox(width: 8),
-              Text(
-                state.formattedElapsed,
-                style: const TextStyle(
-                  color: _Palette.textSecondary,
-                  fontSize: 13,
-                  fontWeight: FontWeight.w600,
-                  fontFeatures: [FontFeature.tabularFigures()],
-                ),
-              ),
-            ],
+          _SummaryMetric(
+            value: '${state.categories.length}',
+            label: 'Categories',
           ),
-          const SizedBox(height: 6),
-          Padding(
-            padding: const EdgeInsets.only(left: 18),
-            child: Text(
-              protocolLine,
-              maxLines: 1,
-              overflow: TextOverflow.ellipsis,
-              style: const TextStyle(
-                color: _Palette.textSecondary,
-                fontSize: 12,
-              ),
-            ),
+          _SummaryMetric(value: '${state.totalDeviceCount}', label: 'Remotes'),
+          _SummaryMetric(
+            value: '${state.totalCommandCount}',
+            label: 'Commands',
           ),
-          if (isActive) ...[
-            const SizedBox(height: 12),
-            ClipRRect(
-              borderRadius: BorderRadius.circular(4),
-              child: LinearProgressIndicator(
-                value: state.progress,
-                minHeight: 4,
-                backgroundColor: _Palette.border,
-                valueColor: const AlwaysStoppedAnimation<Color>(
-                  _Palette.active,
-                ),
-              ),
-            ),
-          ],
-          if (state.lastError != null) ...[
-            const SizedBox(height: 10),
-            Container(
-              width: double.infinity,
-              padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 8),
-              decoration: BoxDecoration(
-                color: _Palette.warning.withValues(alpha: 0.1),
-                borderRadius: BorderRadius.circular(10),
-                border: Border.all(
-                  color: _Palette.warning.withValues(alpha: 0.3),
-                ),
-              ),
-              child: Text(
-                state.lastError!,
-                style: const TextStyle(color: _Palette.warning, fontSize: 11.5),
-              ),
-            ),
-          ],
         ],
       ),
     );
   }
 }
 
-class _QuickFireSectionHeader extends StatelessWidget {
-  const _QuickFireSectionHeader({
-    required this.filteredCount,
-    required this.totalBrands,
-    required this.showDetails,
-    required this.onToggleDetails,
-  });
+class _SummaryMetric extends StatelessWidget {
+  const _SummaryMetric({required this.value, required this.label});
 
-  final int filteredCount;
-  final int totalBrands;
-  final bool showDetails;
-  final VoidCallback onToggleDetails;
+  final String value;
+  final String label;
 
   @override
   Widget build(BuildContext context) {
-    final badgeText = filteredCount == totalBrands
-        ? '$totalBrands groups'
-        : '$filteredCount / $totalBrands';
-
-    return Row(
+    return Column(
       children: [
-        const Text(
-          'QUICK FIRE',
-          style: TextStyle(
-            color: _Palette.textSecondary,
-            fontSize: 12,
+        Text(
+          value,
+          style: const TextStyle(
+            color: _Palette.textPrimary,
+            fontSize: 15,
             fontWeight: FontWeight.w700,
-            letterSpacing: 1.4,
+            fontFeatures: [FontFeature.tabularFigures()],
           ),
         ),
-        const SizedBox(width: 8),
-        Container(
-          padding: const EdgeInsets.symmetric(horizontal: 7, vertical: 2),
-          decoration: BoxDecoration(
-            color: _Palette.surface,
-            borderRadius: BorderRadius.circular(6),
-            border: Border.all(color: _Palette.border),
-          ),
-          child: Text(
-            badgeText,
-            style: const TextStyle(
-              color: _Palette.textMuted,
-              fontSize: 11,
-              fontWeight: FontWeight.w600,
-            ),
-          ),
-        ),
-        const Spacer(),
-        TextButton.icon(
-          onPressed: onToggleDetails,
-          style: TextButton.styleFrom(
-            foregroundColor: _Palette.textSecondary,
-            padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
-            minimumSize: Size.zero,
-            tapTargetSize: MaterialTapTargetSize.shrinkWrap,
-          ),
-          icon: Icon(
-            showDetails ? Icons.grid_view_rounded : Icons.view_agenda_outlined,
-            size: 16,
-          ),
-          label: Text(
-            showDetails ? 'Chips' : 'Details',
-            style: const TextStyle(fontSize: 12, fontWeight: FontWeight.w600),
+        Text(
+          label,
+          style: const TextStyle(
+            color: _Palette.textMuted,
+            fontSize: 11,
+            fontWeight: FontWeight.w500,
           ),
         ),
       ],
@@ -1104,14 +474,988 @@ class _QuickFireSectionHeader extends StatelessWidget {
   }
 }
 
-class _BrandSearchField extends StatelessWidget {
-  const _BrandSearchField({
+class _CategoryCard extends StatelessWidget {
+  const _CategoryCard({
+    required this.summary,
+    required this.isSweeping,
+    required this.onTap,
+  });
+
+  final IrCategorySummary summary;
+  final bool isSweeping;
+  final VoidCallback onTap;
+
+  @override
+  Widget build(BuildContext context) {
+    final accent = isSweeping ? _Palette.active : _Palette.ready;
+    return Material(
+      color: isSweeping
+          ? _Palette.active.withValues(alpha: 0.12)
+          : _Palette.surface,
+      shape: RoundedRectangleBorder(
+        borderRadius: BorderRadius.circular(18),
+        side: BorderSide(
+          color: isSweeping ? _Palette.active : _Palette.border,
+          width: isSweeping ? 1.4 : 1,
+        ),
+      ),
+      child: InkWell(
+        onTap: onTap,
+        borderRadius: BorderRadius.circular(18),
+        child: Padding(
+          padding: const EdgeInsets.all(14),
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Row(
+                children: [
+                  Container(
+                    width: 40,
+                    height: 40,
+                    decoration: BoxDecoration(
+                      color: accent.withValues(alpha: 0.14),
+                      borderRadius: BorderRadius.circular(12),
+                    ),
+                    child: Icon(
+                      _categoryIcon(summary.icon),
+                      color: accent,
+                      size: 21,
+                    ),
+                  ),
+                  const Spacer(),
+                  if (isSweeping)
+                    Container(
+                      padding: const EdgeInsets.symmetric(
+                        horizontal: 7,
+                        vertical: 3,
+                      ),
+                      decoration: BoxDecoration(
+                        color: _Palette.active,
+                        borderRadius: BorderRadius.circular(6),
+                      ),
+                      child: const Text(
+                        'LIVE',
+                        style: TextStyle(
+                          color: Colors.white,
+                          fontSize: 9.5,
+                          fontWeight: FontWeight.w800,
+                          letterSpacing: 0.6,
+                        ),
+                      ),
+                    )
+                  else
+                    Container(
+                      padding: const EdgeInsets.symmetric(
+                        horizontal: 7,
+                        vertical: 3,
+                      ),
+                      decoration: BoxDecoration(
+                        color: _Palette.surfaceElevated,
+                        borderRadius: BorderRadius.circular(6),
+                        border: Border.all(color: _Palette.border),
+                      ),
+                      child: Text(
+                        '${summary.powerSweepCount} pwr',
+                        style: const TextStyle(
+                          color: _Palette.textSecondary,
+                          fontSize: 10,
+                          fontWeight: FontWeight.w600,
+                        ),
+                      ),
+                    ),
+                ],
+              ),
+              const Spacer(),
+              Text(
+                summary.name,
+                maxLines: 1,
+                overflow: TextOverflow.ellipsis,
+                style: const TextStyle(
+                  color: _Palette.textPrimary,
+                  fontSize: 15,
+                  fontWeight: FontWeight.w700,
+                ),
+              ),
+              const SizedBox(height: 3),
+              Text(
+                '${summary.deviceCount} remotes · ${summary.commandCount} keys',
+                maxLines: 1,
+                overflow: TextOverflow.ellipsis,
+                style: const TextStyle(
+                  color: _Palette.textMuted,
+                  fontSize: 11,
+                  fontWeight: FontWeight.w500,
+                ),
+              ),
+            ],
+          ),
+        ),
+      ),
+    );
+  }
+}
+
+// ---------------------------------------------------------------------------
+// Screen 2: Category View (Power Sweep + Brand/Model Search & Browser)
+// ---------------------------------------------------------------------------
+
+class CategoryPage extends StatefulWidget {
+  const CategoryPage({
+    super.key,
+    required this.summary,
     required this.controller,
+  });
+
+  final IrCategorySummary summary;
+  final IrController controller;
+
+  @override
+  State<CategoryPage> createState() => _CategoryPageState();
+}
+
+class _CategoryPageState extends State<CategoryPage> {
+  final TextEditingController _searchController = TextEditingController();
+  final Set<String> _expandedBrands = {};
+  String _searchQuery = '';
+  IrCategoryData? _categoryData;
+  String? _loadError;
+  bool _loading = true;
+
+  @override
+  void initState() {
+    super.initState();
+    _searchController.addListener(_onSearchChanged);
+    _loadData();
+  }
+
+  void _onSearchChanged() {
+    final next = _searchController.text;
+    if (next != _searchQuery) {
+      setState(() => _searchQuery = next);
+    }
+  }
+
+  Future<void> _loadData() async {
+    final cached = widget.controller.cachedCategory(widget.summary.id);
+    if (cached != null) {
+      setState(() {
+        _categoryData = cached;
+        _loading = false;
+      });
+      return;
+    }
+
+    try {
+      final data = await widget.controller.loadCategory(widget.summary.id);
+      if (!mounted) return;
+      setState(() {
+        _categoryData = data;
+        _loading = false;
+      });
+    } catch (e) {
+      if (!mounted) return;
+      setState(() {
+        _loadError = 'Failed to load ${widget.summary.name}: $e';
+        _loading = false;
+      });
+    }
+  }
+
+  @override
+  void dispose() {
+    _searchController.removeListener(_onSearchChanged);
+    _searchController.dispose();
+    super.dispose();
+  }
+
+  Future<void> _onToggleSweep() async {
+    final controller = widget.controller;
+    if (controller.state.isSweepingCategory(widget.summary.id)) {
+      controller.stopSweep();
+      return;
+    }
+    if (!controller.state.hasEmitter) {
+      _showSnackBar('No built-in IR emitter detected on this device.');
+      return;
+    }
+    await controller.startCategorySweep(widget.summary.id);
+  }
+
+  void _openModelRemote(String brand, IrDeviceModel model) {
+    Navigator.of(context).push(
+      MaterialPageRoute<void>(
+        builder: (_) => RemoteControlPage(
+          brand: brand,
+          model: model,
+          categoryName: widget.summary.name,
+          controller: widget.controller,
+        ),
+      ),
+    );
+  }
+
+  void _showSnackBar(String message) {
+    ScaffoldMessenger.of(context)
+      ..hideCurrentSnackBar()
+      ..showSnackBar(SnackBar(content: Text(message)));
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final summary = widget.summary;
+    return Scaffold(
+      backgroundColor: _Palette.background,
+      appBar: AppBar(
+        title: Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            Text(
+              summary.name,
+              style: const TextStyle(fontSize: 18, fontWeight: FontWeight.w700),
+            ),
+            Text(
+              '${summary.brandCount} brands · ${summary.deviceCount} remotes',
+              style: const TextStyle(
+                color: _Palette.textSecondary,
+                fontSize: 11.5,
+                fontWeight: FontWeight.w500,
+              ),
+            ),
+          ],
+        ),
+        actions: [
+          Padding(
+            padding: const EdgeInsets.only(right: 12),
+            child: ListenableBuilder(
+              listenable: widget.controller,
+              builder: (context, _) => _HapticsChip(
+                enabled: widget.controller.state.hapticsEnabled,
+                onTap: () => widget.controller.setHapticsEnabled(
+                  !widget.controller.state.hapticsEnabled,
+                ),
+              ),
+            ),
+          ),
+        ],
+      ),
+      body: ListenableBuilder(
+        listenable: widget.controller,
+        builder: (context, _) {
+          final state = widget.controller.state;
+          final filteredBrands =
+              _categoryData?.filterBrands(_searchQuery) ?? const [];
+          final autoExpand = _searchQuery.trim().isNotEmpty;
+
+          return CustomScrollView(
+            slivers: [
+              SliverPadding(
+                padding: const EdgeInsets.fromLTRB(20, 8, 20, 12),
+                sliver: SliverToBoxAdapter(
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.stretch,
+                    children: [
+                      _CategoryPowerSweepCard(
+                        summary: summary,
+                        state: state,
+                        onToggleSweep: _onToggleSweep,
+                      ),
+                      const SizedBox(height: 18),
+                      _SearchField(
+                        controller: _searchController,
+                        hintText: 'Search brands or models in ${summary.name}…',
+                        hasText: _searchQuery.isNotEmpty,
+                        onClear: () => _searchController.clear(),
+                      ),
+                      const SizedBox(height: 12),
+                    ],
+                  ),
+                ),
+              ),
+              if (_loading)
+                const SliverFillRemaining(
+                  hasScrollBody: false,
+                  child: Center(
+                    child: CircularProgressIndicator(
+                      color: _Palette.ready,
+                      strokeWidth: 2.5,
+                    ),
+                  ),
+                )
+              else if (_loadError != null)
+                SliverPadding(
+                  padding: const EdgeInsets.symmetric(horizontal: 20),
+                  sliver: SliverToBoxAdapter(
+                    child: _ErrorNotice(message: _loadError!),
+                  ),
+                )
+              else if (filteredBrands.isEmpty)
+                SliverPadding(
+                  padding: const EdgeInsets.symmetric(horizontal: 20),
+                  sliver: SliverToBoxAdapter(
+                    child: _ErrorNotice(
+                      message: 'No brands or models match "$_searchQuery".',
+                    ),
+                  ),
+                )
+              else
+                SliverPadding(
+                  padding: const EdgeInsets.fromLTRB(20, 0, 20, 28),
+                  sliver: SliverList.builder(
+                    itemCount: filteredBrands.length,
+                    itemBuilder: (context, index) {
+                      final brand = filteredBrands[index];
+                      final isExpanded =
+                          autoExpand || _expandedBrands.contains(brand.name);
+                      return Padding(
+                        padding: const EdgeInsets.only(bottom: 10),
+                        child: _BrandExpansionCard(
+                          brand: brand,
+                          expanded: isExpanded,
+                          isFrequencySupported: state.isFrequencySupported,
+                          onToggleExpand: () {
+                            setState(() {
+                              if (_expandedBrands.contains(brand.name)) {
+                                _expandedBrands.remove(brand.name);
+                              } else {
+                                _expandedBrands.add(brand.name);
+                              }
+                            });
+                          },
+                          onSelectModel: (model) =>
+                              _openModelRemote(brand.name, model),
+                        ),
+                      );
+                    },
+                  ),
+                ),
+            ],
+          );
+        },
+      ),
+    );
+  }
+}
+
+class _CategoryPowerSweepCard extends StatelessWidget {
+  const _CategoryPowerSweepCard({
+    required this.summary,
+    required this.state,
+    required this.onToggleSweep,
+  });
+
+  final IrCategorySummary summary;
+  final IrState state;
+  final VoidCallback onToggleSweep;
+
+  @override
+  Widget build(BuildContext context) {
+    final isSweepingThis = state.isSweepingCategory(summary.id);
+    final isCompletedThis =
+        state.status == IrStatus.completed &&
+        state.activeCategoryId == summary.id;
+    final entry = state.currentEntry;
+    final upperName = summary.name.toUpperCase();
+    final canSweep = state.hasEmitter && summary.powerSweepCount > 0;
+
+    return Container(
+      padding: const EdgeInsets.all(16),
+      decoration: BoxDecoration(
+        color: isSweepingThis
+            ? _Palette.active.withValues(alpha: 0.12)
+            : _Palette.surface,
+        borderRadius: BorderRadius.circular(18),
+        border: Border.all(
+          color: isSweepingThis
+              ? _Palette.active
+              : (canSweep
+                    ? _Palette.ready.withValues(alpha: 0.35)
+                    : _Palette.border),
+          width: isSweepingThis ? 1.4 : 1,
+        ),
+      ),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          FilledButton.icon(
+            onPressed: onToggleSweep,
+            style: FilledButton.styleFrom(
+              backgroundColor: isSweepingThis
+                  ? _Palette.active
+                  : (canSweep
+                        ? const Color(0xFF1F2A3C)
+                        : _Palette.surfaceElevated),
+              foregroundColor: isSweepingThis
+                  ? Colors.white
+                  : (canSweep ? _Palette.textPrimary : _Palette.textMuted),
+              padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 15),
+              shape: RoundedRectangleBorder(
+                borderRadius: BorderRadius.circular(14),
+                side: BorderSide(
+                  color: isSweepingThis
+                      ? const Color(0xFFFF7A87)
+                      : (canSweep
+                            ? _Palette.ready.withValues(alpha: 0.45)
+                            : _Palette.border),
+                ),
+              ),
+            ),
+            icon: Icon(
+              isSweepingThis
+                  ? Icons.stop_rounded
+                  : Icons.power_settings_new_rounded,
+              size: 22,
+              color: isSweepingThis
+                  ? Colors.white
+                  : (canSweep ? _Palette.active : _Palette.textMuted),
+            ),
+            label: Text(
+              isSweepingThis
+                  ? 'STOP SWEEP (${state.currentIndex}/${state.totalCount})'
+                  : 'SWEEP ALL $upperName POWER',
+              style: const TextStyle(
+                fontSize: 13.5,
+                fontWeight: FontWeight.w800,
+                letterSpacing: 0.6,
+              ),
+            ),
+          ),
+          const SizedBox(height: 10),
+          if (isSweepingThis && entry != null) ...[
+            Row(
+              children: [
+                Expanded(
+                  child: Text(
+                    '${entry.brand} · ${entry.model}',
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                    style: const TextStyle(
+                      color: _Palette.textPrimary,
+                      fontSize: 13,
+                      fontWeight: FontWeight.w700,
+                    ),
+                  ),
+                ),
+                const SizedBox(width: 8),
+                Text(
+                  state.formattedElapsed,
+                  style: const TextStyle(
+                    color: _Palette.textSecondary,
+                    fontSize: 12.5,
+                    fontFeatures: [FontFeature.tabularFigures()],
+                  ),
+                ),
+              ],
+            ),
+            const SizedBox(height: 3),
+            Text(
+              '${entry.name} · ${entry.protocol} · ${entry.formattedKhz}',
+              maxLines: 1,
+              overflow: TextOverflow.ellipsis,
+              style: const TextStyle(
+                color: _Palette.textSecondary,
+                fontSize: 11.5,
+              ),
+            ),
+            const SizedBox(height: 10),
+            ClipRRect(
+              borderRadius: BorderRadius.circular(4),
+              child: LinearProgressIndicator(
+                value: state.progress,
+                minHeight: 5,
+                backgroundColor: _Palette.border,
+                valueColor: const AlwaysStoppedAnimation<Color>(
+                  _Palette.active,
+                ),
+              ),
+            ),
+          ] else if (isCompletedThis)
+            Text(
+              'Completed ${state.totalCount} codes in ${state.formattedElapsed}'
+              '${state.filteredOutCount > 0 ? ' (${state.filteredOutCount} filtered by kHz)' : ''}',
+              style: const TextStyle(
+                color: _Palette.ready,
+                fontSize: 12,
+                fontWeight: FontWeight.w600,
+              ),
+            )
+          else
+            Text(
+              canSweep
+                  ? '${summary.powerSweepCount} deduplicated power codes · 150 ms interval'
+                  : (summary.powerSweepCount == 0
+                        ? 'No power-off codes in this category'
+                        : 'No IR emitter detected — tap models below to preview'),
+              style: const TextStyle(
+                color: _Palette.textSecondary,
+                fontSize: 12,
+              ),
+            ),
+          if (state.lastError != null &&
+              (state.activeCategoryId == summary.id ||
+                  !state.hasEmitter)) ...[
+            const SizedBox(height: 8),
+            Text(
+              state.lastError!,
+              style: const TextStyle(color: _Palette.warning, fontSize: 11.5),
+            ),
+          ],
+        ],
+      ),
+    );
+  }
+}
+
+class _BrandExpansionCard extends StatelessWidget {
+  const _BrandExpansionCard({
+    required this.brand,
+    required this.expanded,
+    required this.isFrequencySupported,
+    required this.onToggleExpand,
+    required this.onSelectModel,
+  });
+
+  final IrBrandGroup brand;
+  final bool expanded;
+  final bool Function(int hz) isFrequencySupported;
+  final VoidCallback onToggleExpand;
+  final ValueChanged<IrDeviceModel> onSelectModel;
+
+  @override
+  Widget build(BuildContext context) {
+    return Container(
+      decoration: BoxDecoration(
+        color: _Palette.surface,
+        borderRadius: BorderRadius.circular(14),
+        border: Border.all(color: _Palette.border),
+      ),
+      child: Column(
+        children: [
+          InkWell(
+            onTap: onToggleExpand,
+            borderRadius: BorderRadius.circular(14),
+            child: Padding(
+              padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 12),
+              child: Row(
+                children: [
+                  Expanded(
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        Text(
+                          brand.name,
+                          style: const TextStyle(
+                            color: _Palette.textPrimary,
+                            fontSize: 14.5,
+                            fontWeight: FontWeight.w700,
+                          ),
+                        ),
+                        const SizedBox(height: 2),
+                        Text(
+                          '${brand.models.length} model${brand.models.length == 1 ? '' : 's'} · ${brand.commandCount} buttons',
+                          style: const TextStyle(
+                            color: _Palette.textMuted,
+                            fontSize: 11.5,
+                          ),
+                        ),
+                      ],
+                    ),
+                  ),
+                  Icon(
+                    expanded
+                        ? Icons.expand_less_rounded
+                        : Icons.expand_more_rounded,
+                    color: _Palette.textSecondary,
+                  ),
+                ],
+              ),
+            ),
+          ),
+          if (expanded) ...[
+            const Divider(height: 1, color: _Palette.border),
+            for (var i = 0; i < brand.models.length; i++) ...[
+              if (i > 0)
+                const Divider(
+                  height: 1,
+                  indent: 14,
+                  endIndent: 14,
+                  color: _Palette.border,
+                ),
+              _ModelRow(
+                model: brand.models[i],
+                unsupportedCount: brand.models[i].commands
+                    .where((c) => !isFrequencySupported(c.frequencyHz))
+                    .length,
+                onTap: () => onSelectModel(brand.models[i]),
+              ),
+            ],
+          ],
+        ],
+      ),
+    );
+  }
+}
+
+class _ModelRow extends StatelessWidget {
+  const _ModelRow({
+    required this.model,
+    required this.unsupportedCount,
+    required this.onTap,
+  });
+
+  final IrDeviceModel model;
+  final int unsupportedCount;
+  final VoidCallback onTap;
+
+  @override
+  Widget build(BuildContext context) {
+    final freqs = model.commands.map((c) => c.formattedKhz).toSet().join(' · ');
+    return InkWell(
+      onTap: onTap,
+      child: Padding(
+        padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 11),
+        child: Row(
+          children: [
+            const Icon(
+              Icons.settings_remote_outlined,
+              size: 17,
+              color: _Palette.ready,
+            ),
+            const SizedBox(width: 10),
+            Expanded(
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Text(
+                    model.name,
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                    style: const TextStyle(
+                      color: _Palette.textPrimary,
+                      fontSize: 13.5,
+                      fontWeight: FontWeight.w600,
+                    ),
+                  ),
+                  Text(
+                    '${model.commands.length} keys · $freqs'
+                    '${unsupportedCount > 0 ? ' · $unsupportedCount unsupported' : ''}',
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                    style: const TextStyle(
+                      color: _Palette.textMuted,
+                      fontSize: 11,
+                    ),
+                  ),
+                ],
+              ),
+            ),
+            const Icon(
+              Icons.chevron_right_rounded,
+              color: _Palette.textMuted,
+              size: 19,
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+}
+
+// ---------------------------------------------------------------------------
+// Screen 3: Individual Remote Control Button Grid
+// ---------------------------------------------------------------------------
+
+class RemoteControlPage extends StatefulWidget {
+  const RemoteControlPage({
+    super.key,
+    required this.brand,
+    required this.model,
+    required this.categoryName,
+    required this.controller,
+  });
+
+  final String brand;
+  final IrDeviceModel model;
+  final String categoryName;
+  final IrController controller;
+
+  @override
+  State<RemoteControlPage> createState() => _RemoteControlPageState();
+}
+
+class _RemoteControlPageState extends State<RemoteControlPage> {
+  String? _lastFlashed;
+
+  Future<void> _fire(IrCommand cmd) async {
+    setState(() => _lastFlashed = '${cmd.name}_${cmd.frequencyHz}');
+    final ok = await widget.controller.transmitCommand(
+      cmd.frequencyHz,
+      cmd.pattern,
+      label: cmd.name,
+    );
+    if (!mounted) return;
+    if (!ok && widget.controller.state.lastError != null) {
+      ScaffoldMessenger.of(context)
+        ..hideCurrentSnackBar()
+        ..showSnackBar(
+          SnackBar(content: Text(widget.controller.state.lastError!)),
+        );
+    }
+    await Future<void>.delayed(const Duration(milliseconds: 160));
+    if (mounted) {
+      setState(() => _lastFlashed = null);
+    }
+  }
+
+  static bool _isPowerLike(String name) {
+    final l = name.toLowerCase();
+    return l.contains('power') ||
+        l.contains('pwr') ||
+        l == 'off' ||
+        l == 'standby';
+  }
+
+  static IconData _buttonIcon(String name) {
+    final l = name.toLowerCase();
+    if (_isPowerLike(name)) return Icons.power_settings_new_rounded;
+    if (l.contains('mute')) return Icons.volume_off_rounded;
+    if (l.contains('vol') && (l.contains('+') || l.contains('up'))) {
+      return Icons.volume_up_rounded;
+    }
+    if (l.contains('vol') && (l.contains('-') || l.contains('d'))) {
+      return Icons.volume_down_rounded;
+    }
+    if (l.contains('ch') && (l.contains('+') || l.contains('up'))) {
+      return Icons.keyboard_arrow_up_rounded;
+    }
+    if (l.contains('ch') && (l.contains('-') || l.contains('d'))) {
+      return Icons.keyboard_arrow_down_rounded;
+    }
+    if (l.contains('temp') && (l.contains('+') || l.contains('up'))) {
+      return Icons.thermostat_rounded;
+    }
+    if (l.contains('temp') && (l.contains('-') || l.contains('d'))) {
+      return Icons.ac_unit_rounded;
+    }
+    if (l.contains('source') || l.contains('input') || l.contains('hdmi')) {
+      return Icons.input_rounded;
+    }
+    if (l.contains('menu')) return Icons.menu_rounded;
+    if (l.contains('home')) return Icons.home_rounded;
+    if (l.contains('back') || l.contains('return')) {
+      return Icons.arrow_back_rounded;
+    }
+    if (l == 'up') return Icons.arrow_drop_up_rounded;
+    if (l == 'down') return Icons.arrow_drop_down_rounded;
+    if (l == 'left') return Icons.arrow_left_rounded;
+    if (l == 'right') return Icons.arrow_right_rounded;
+    if (l.contains('ok') || l.contains('enter')) {
+      return Icons.radio_button_checked_rounded;
+    }
+    if (l.contains('play') || l.contains('pause')) {
+      return Icons.play_arrow_rounded;
+    }
+    return Icons.touch_app_rounded;
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final commands = widget.model.commands;
+    return Scaffold(
+      backgroundColor: _Palette.background,
+      appBar: AppBar(
+        title: Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            Text(
+              widget.brand,
+              style: const TextStyle(fontSize: 17, fontWeight: FontWeight.w700),
+            ),
+            Text(
+              '${widget.model.name} · ${widget.categoryName}',
+              maxLines: 1,
+              overflow: TextOverflow.ellipsis,
+              style: const TextStyle(
+                color: _Palette.textSecondary,
+                fontSize: 11.5,
+              ),
+            ),
+          ],
+        ),
+        actions: [
+          Padding(
+            padding: const EdgeInsets.only(right: 12),
+            child: ListenableBuilder(
+              listenable: widget.controller,
+              builder: (context, _) => _HapticsChip(
+                enabled: widget.controller.state.hapticsEnabled,
+                onTap: () => widget.controller.setHapticsEnabled(
+                  !widget.controller.state.hapticsEnabled,
+                ),
+              ),
+            ),
+          ),
+        ],
+      ),
+      body: ListenableBuilder(
+        listenable: widget.controller,
+        builder: (context, _) {
+          final state = widget.controller.state;
+          return CustomScrollView(
+            slivers: [
+              SliverPadding(
+                padding: const EdgeInsets.fromLTRB(20, 8, 20, 12),
+                sliver: SliverToBoxAdapter(
+                  child: Container(
+                    padding: const EdgeInsets.symmetric(
+                      horizontal: 14,
+                      vertical: 10,
+                    ),
+                    decoration: BoxDecoration(
+                      color: _Palette.surface,
+                      borderRadius: BorderRadius.circular(14),
+                      border: Border.all(color: _Palette.border),
+                    ),
+                    child: Row(
+                      children: [
+                        Icon(
+                          state.hasEmitter
+                              ? Icons.sensors_rounded
+                              : Icons.sensors_off_rounded,
+                          size: 17,
+                          color: state.hasEmitter
+                              ? _Palette.ready
+                              : _Palette.warning,
+                        ),
+                        const SizedBox(width: 8),
+                        Expanded(
+                          child: Text(
+                            state.lastSentLabel != null
+                                ? 'Last sent: ${state.lastSentLabel}'
+                                : (state.hasEmitter
+                                      ? '${commands.length} buttons ready · Tap any key to transmit'
+                                      : 'Preview mode — no built-in IR emitter'),
+                            style: const TextStyle(
+                              color: _Palette.textSecondary,
+                              fontSize: 12,
+                            ),
+                          ),
+                        ),
+                      ],
+                    ),
+                  ),
+                ),
+              ),
+              SliverPadding(
+                padding: const EdgeInsets.fromLTRB(20, 4, 20, 28),
+                sliver: SliverGrid(
+                  delegate: SliverChildBuilderDelegate((context, index) {
+                    final cmd = commands[index];
+                    final supported = state.isFrequencySupported(
+                      cmd.frequencyHz,
+                    );
+                    final isPower = _isPowerLike(cmd.name);
+                    final isFlashing =
+                        _lastFlashed == '${cmd.name}_${cmd.frequencyHz}';
+                    final accent = isPower ? _Palette.active : _Palette.ready;
+
+                    return Opacity(
+                      opacity: supported ? 1.0 : 0.45,
+                      child: Material(
+                        color: isFlashing
+                            ? accent.withValues(alpha: 0.25)
+                            : (isPower
+                                  ? _Palette.active.withValues(alpha: 0.12)
+                                  : _Palette.surface),
+                        shape: RoundedRectangleBorder(
+                          borderRadius: BorderRadius.circular(16),
+                          side: BorderSide(
+                            color: isFlashing
+                                ? accent
+                                : (isPower
+                                      ? _Palette.active.withValues(alpha: 0.45)
+                                      : _Palette.border),
+                            width: isFlashing ? 1.5 : 1,
+                          ),
+                        ),
+                        child: InkWell(
+                          onTap: () => _fire(cmd),
+                          borderRadius: BorderRadius.circular(16),
+                          child: Padding(
+                            padding: const EdgeInsets.all(10),
+                            child: Column(
+                              mainAxisAlignment: MainAxisAlignment.center,
+                              children: [
+                                Icon(
+                                  _buttonIcon(cmd.name),
+                                  size: 24,
+                                  color: supported
+                                      ? (isPower
+                                            ? _Palette.active
+                                            : _Palette.textPrimary)
+                                      : _Palette.textMuted,
+                                ),
+                                const SizedBox(height: 6),
+                                Text(
+                                  cmd.name,
+                                  maxLines: 2,
+                                  textAlign: TextAlign.center,
+                                  overflow: TextOverflow.ellipsis,
+                                  style: const TextStyle(
+                                    color: _Palette.textPrimary,
+                                    fontSize: 11.5,
+                                    fontWeight: FontWeight.w600,
+                                    height: 1.15,
+                                  ),
+                                ),
+                                const SizedBox(height: 2),
+                                Text(
+                                  supported
+                                      ? '${cmd.protocol} · ${cmd.formattedKhz}'
+                                      : 'Out of range',
+                                  maxLines: 1,
+                                  overflow: TextOverflow.ellipsis,
+                                  style: const TextStyle(
+                                    color: _Palette.textMuted,
+                                    fontSize: 9.5,
+                                  ),
+                                ),
+                              ],
+                            ),
+                          ),
+                        ),
+                      ),
+                    );
+                  }, childCount: commands.length),
+                  gridDelegate: const SliverGridDelegateWithFixedCrossAxisCount(
+                    crossAxisCount: 3,
+                    mainAxisSpacing: 10,
+                    crossAxisSpacing: 10,
+                    childAspectRatio: 0.98,
+                  ),
+                ),
+              ),
+            ],
+          );
+        },
+      ),
+    );
+  }
+}
+
+// ---------------------------------------------------------------------------
+// Shared widgets
+// ---------------------------------------------------------------------------
+
+class _SearchField extends StatelessWidget {
+  const _SearchField({
+    required this.controller,
+    required this.hintText,
     required this.hasText,
     required this.onClear,
   });
 
   final TextEditingController controller;
+  final String hintText;
   final bool hasText;
   final VoidCallback onClear;
 
@@ -1122,7 +1466,7 @@ class _BrandSearchField extends StatelessWidget {
       style: const TextStyle(color: _Palette.textPrimary, fontSize: 13.5),
       cursorColor: _Palette.ready,
       decoration: InputDecoration(
-        hintText: 'Search brand (e.g. Toshiba, Sharp, Haier, Acer…)',
+        hintText: hintText,
         hintStyle: const TextStyle(color: _Palette.textMuted, fontSize: 13),
         prefixIcon: const Icon(
           Icons.search_rounded,
@@ -1157,357 +1501,17 @@ class _BrandSearchField extends StatelessWidget {
         ),
         focusedBorder: OutlineInputBorder(
           borderRadius: BorderRadius.circular(14),
-          borderSide: BorderSide(
-            color: _Palette.ready.withValues(alpha: 0.65),
-          ),
+          borderSide: BorderSide(color: _Palette.ready.withValues(alpha: 0.65)),
         ),
       ),
     );
   }
 }
 
-class _NoSearchMatchesCard extends StatelessWidget {
-  const _NoSearchMatchesCard({
-    required this.query,
-    required this.hasUniversalFallback,
-    required this.onClearSearch,
-    required this.onRunFullSweep,
-    required this.onFireNaAsia,
-  });
+class _ErrorNotice extends StatelessWidget {
+  const _ErrorNotice({required this.message});
 
-  final String query;
-  final bool hasUniversalFallback;
-  final VoidCallback onClearSearch;
-  final VoidCallback onRunFullSweep;
-  final VoidCallback onFireNaAsia;
-
-  @override
-  Widget build(BuildContext context) {
-    return Container(
-      padding: const EdgeInsets.all(16),
-      decoration: BoxDecoration(
-        color: _Palette.surface,
-        borderRadius: BorderRadius.circular(16),
-        border: Border.all(color: _Palette.border),
-      ),
-      child: Column(
-        crossAxisAlignment: CrossAxisAlignment.start,
-        children: [
-          Text(
-            'No dedicated entry for "$query"',
-            style: const TextStyle(
-              color: _Palette.textPrimary,
-              fontSize: 13.5,
-              fontWeight: FontWeight.w700,
-            ),
-          ),
-          const SizedBox(height: 4),
-          const Text(
-            'Many regional/OEM TVs share codes in the TV-B-Gone NA/Asia & EU tables. Try the Full Universal Sweep or clear search.',
-            style: TextStyle(color: _Palette.textSecondary, fontSize: 12),
-          ),
-          const SizedBox(height: 12),
-          Wrap(
-            spacing: 8,
-            runSpacing: 8,
-            children: [
-              FilledButton.tonalIcon(
-                onPressed: onRunFullSweep,
-                icon: const Icon(Icons.public_rounded, size: 16),
-                label: const Text('Full Sweep'),
-              ),
-              if (hasUniversalFallback)
-                OutlinedButton.icon(
-                  onPressed: onFireNaAsia,
-                  icon: const Icon(Icons.bolt_rounded, size: 16),
-                  label: const Text('TV-B-Gone (NA/Asia)'),
-                ),
-              TextButton(
-                onPressed: onClearSearch,
-                child: const Text('Clear'),
-              ),
-            ],
-          ),
-        ],
-      ),
-    );
-  }
-}
-
-class _BrandChipButton extends StatelessWidget {
-  const _BrandChipButton({
-    required this.brand,
-    required this.aliasMatch,
-    required this.allCodes,
-    required this.supportedCodes,
-    required this.hasEmitter,
-    required this.isFiringNow,
-    required this.onTap,
-  });
-
-  final String brand;
-  final String? aliasMatch;
-  final List<IrCode> allCodes;
-  final List<IrCode> supportedCodes;
-  final bool hasEmitter;
-  final bool isFiringNow;
-  final VoidCallback onTap;
-
-  @override
-  Widget build(BuildContext context) {
-    final isRangeSupported = supportedCodes.isNotEmpty;
-    final sample = supportedCodes.isNotEmpty
-        ? supportedCodes.first
-        : allCodes.first;
-    final countTag = supportedCodes.length > 1
-        ? ' · ${supportedCodes.length}'
-        : '';
-    final sublabel = !isRangeSupported
-        ? 'Out of range'
-        : (aliasMatch != null
-              ? 'Shares $aliasMatch code$countTag'
-              : '${sample.shortProtocol} · ${sample.formattedKhz}$countTag');
-
-    final borderColor = isFiringNow
-        ? _Palette.active
-        : (isRangeSupported && hasEmitter
-              ? _Palette.border
-              : _Palette.border.withValues(alpha: 0.6));
-    final backgroundColor = isFiringNow
-        ? _Palette.active.withValues(alpha: 0.16)
-        : _Palette.surface;
-
-    return Opacity(
-      opacity: isRangeSupported ? 1.0 : 0.48,
-      child: Material(
-        color: backgroundColor,
-        shape: RoundedRectangleBorder(
-          borderRadius: BorderRadius.circular(14),
-          side: BorderSide(color: borderColor, width: isFiringNow ? 1.4 : 1),
-        ),
-        child: InkWell(
-          onTap: onTap,
-          borderRadius: BorderRadius.circular(14),
-          child: Padding(
-            padding: const EdgeInsets.symmetric(horizontal: 13, vertical: 10),
-            child: Row(
-              mainAxisSize: MainAxisSize.min,
-              children: [
-                Icon(
-                  isFiringNow
-                      ? Icons.wifi_tethering_rounded
-                      : Icons.bolt_rounded,
-                  size: 16,
-                  color: isFiringNow
-                      ? _Palette.active
-                      : (hasEmitter && isRangeSupported
-                            ? _Palette.ready
-                            : _Palette.textMuted),
-                ),
-                const SizedBox(width: 7),
-                Column(
-                  crossAxisAlignment: CrossAxisAlignment.start,
-                  mainAxisSize: MainAxisSize.min,
-                  children: [
-                    Text(
-                      brand,
-                      style: const TextStyle(
-                        color: _Palette.textPrimary,
-                        fontSize: 13,
-                        fontWeight: FontWeight.w700,
-                      ),
-                    ),
-                    Text(
-                      sublabel,
-                      style: const TextStyle(
-                        color: _Palette.textMuted,
-                        fontSize: 10.5,
-                        fontWeight: FontWeight.w500,
-                      ),
-                    ),
-                  ],
-                ),
-              ],
-            ),
-          ),
-        ),
-      ),
-    );
-  }
-}
-
-class _BrandDetailTile extends StatelessWidget {
-  const _BrandDetailTile({
-    required this.brand,
-    required this.aliasMatch,
-    required this.allCodes,
-    required this.supportedCodes,
-    required this.hasEmitter,
-    required this.isFiringNow,
-    required this.onTap,
-  });
-
-  final String brand;
-  final String? aliasMatch;
-  final List<IrCode> allCodes;
-  final List<IrCode> supportedCodes;
-  final bool hasEmitter;
-  final bool isFiringNow;
-  final VoidCallback onTap;
-
-  @override
-  Widget build(BuildContext context) {
-    final isRangeSupported = supportedCodes.isNotEmpty;
-    final previewLimit = 6;
-    final visibleCodes = allCodes.take(previewLimit).toList(growable: false);
-    final hiddenCount = allCodes.length - visibleCodes.length;
-
-    return Opacity(
-      opacity: isRangeSupported ? 1.0 : 0.5,
-      child: Material(
-        color: isFiringNow
-            ? _Palette.active.withValues(alpha: 0.14)
-            : _Palette.surface,
-        shape: RoundedRectangleBorder(
-          borderRadius: BorderRadius.circular(14),
-          side: BorderSide(
-            color: isFiringNow ? _Palette.active : _Palette.border,
-          ),
-        ),
-        child: InkWell(
-          onTap: onTap,
-          borderRadius: BorderRadius.circular(14),
-          child: Padding(
-            padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 12),
-            child: Row(
-              children: [
-                Expanded(
-                  child: Column(
-                    crossAxisAlignment: CrossAxisAlignment.start,
-                    children: [
-                      Row(
-                        children: [
-                          Flexible(
-                            child: Text(
-                              brand,
-                              style: const TextStyle(
-                                color: _Palette.textPrimary,
-                                fontSize: 14,
-                                fontWeight: FontWeight.w700,
-                              ),
-                            ),
-                          ),
-                          const SizedBox(width: 8),
-                          Text(
-                            '${allCodes.length} code${allCodes.length == 1 ? '' : 's'}',
-                            style: const TextStyle(
-                              color: _Palette.textMuted,
-                              fontSize: 11,
-                              fontWeight: FontWeight.w600,
-                            ),
-                          ),
-                        ],
-                      ),
-                      if (aliasMatch != null) ...[
-                        const SizedBox(height: 2),
-                        Text(
-                          'Shares verified power code with $aliasMatch',
-                          style: const TextStyle(
-                            color: _Palette.ready,
-                            fontSize: 11,
-                            fontWeight: FontWeight.w600,
-                          ),
-                        ),
-                      ],
-                      const SizedBox(height: 4),
-                      for (final code in visibleCodes)
-                        Padding(
-                          padding: const EdgeInsets.only(top: 2),
-                          child: Text(
-                            '${code.protocol} · ${code.formattedKhz}',
-                            style: const TextStyle(
-                              color: _Palette.textSecondary,
-                              fontSize: 11.5,
-                            ),
-                          ),
-                        ),
-                      if (hiddenCount > 0)
-                        Padding(
-                          padding: const EdgeInsets.only(top: 4),
-                          child: Text(
-                            '+ $hiddenCount more raw patterns',
-                            style: const TextStyle(
-                              color: _Palette.textMuted,
-                              fontSize: 11,
-                              fontStyle: FontStyle.italic,
-                            ),
-                          ),
-                        ),
-                    ],
-                  ),
-                ),
-                const SizedBox(width: 12),
-                Container(
-                  padding: const EdgeInsets.symmetric(
-                    horizontal: 10,
-                    vertical: 6,
-                  ),
-                  decoration: BoxDecoration(
-                    color: isFiringNow
-                        ? _Palette.active.withValues(alpha: 0.25)
-                        : _Palette.surfaceElevated,
-                    borderRadius: BorderRadius.circular(10),
-                    border: Border.all(
-                      color: isFiringNow
-                          ? _Palette.active
-                          : (hasEmitter && isRangeSupported
-                                ? _Palette.ready.withValues(alpha: 0.35)
-                                : _Palette.border),
-                    ),
-                  ),
-                  child: Text(
-                    isFiringNow
-                        ? 'Firing'
-                        : (isRangeSupported ? 'Fire' : 'N/A'),
-                    style: TextStyle(
-                      color: isFiringNow
-                          ? _Palette.active
-                          : (hasEmitter && isRangeSupported
-                                ? _Palette.ready
-                                : _Palette.textMuted),
-                      fontSize: 12,
-                      fontWeight: FontWeight.w700,
-                    ),
-                  ),
-                ),
-              ],
-            ),
-          ),
-        ),
-      ),
-    );
-  }
-}
-
-class _EmptyLoadingPlaceholder extends StatelessWidget {
-  const _EmptyLoadingPlaceholder();
-
-  @override
-  Widget build(BuildContext context) {
-    return const Padding(
-      padding: EdgeInsets.symmetric(vertical: 20),
-      child: Center(
-        child: CircularProgressIndicator(
-          strokeWidth: 2.5,
-          color: _Palette.ready,
-        ),
-      ),
-    );
-  }
-}
-
-class _EmptyDatabaseNotice extends StatelessWidget {
-  const _EmptyDatabaseNotice();
+  final String message;
 
   @override
   Widget build(BuildContext context) {
@@ -1518,9 +1522,9 @@ class _EmptyDatabaseNotice extends StatelessWidget {
         borderRadius: BorderRadius.circular(14),
         border: Border.all(color: _Palette.border),
       ),
-      child: const Text(
-        'No TV IR codes found in assets/tv_codes.json.',
-        style: TextStyle(color: _Palette.textSecondary, fontSize: 13),
+      child: Text(
+        message,
+        style: const TextStyle(color: _Palette.textSecondary, fontSize: 13),
       ),
     );
   }
