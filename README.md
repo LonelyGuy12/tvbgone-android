@@ -1,46 +1,57 @@
-# TV-B-Gone (Android)
+# Universal IR & TV-B-Gone (Android)
 
-A Flutter Android app that acts as a universal TV-B-Gone using a phone's built-in IR blaster via Android's native [`ConsumerIrManager`](https://developer.android.com/reference/android/hardware/ConsumerIrManager) — no third-party IR plugins required.
+A Flutter Android universal IR blaster & TV-B-Gone powered by Android's native [`ConsumerIrManager`](https://developer.android.com/reference/android/hardware/ConsumerIrManager) and a compiled offline Flipper-IRDB database (`./raw_irdb/`) — no third-party IR plugins required.
 
 ## Features
 
-- **Native Kotlin IR Bridge (`com.tvbgone/ir`)**: Talks directly to `ConsumerIrManager` from `MainActivity.kt` with input/duration validation and off-main-thread transmission so the UI stays responsive.
-- **307-Code Universal IR Database**: Combines curated Indian & global brand codes, verified `probonopd/irdb` TV entries, `Lucaslhm/Flipper-IRDB` TV power files, and the decompressed Adafruit / Ken Shirriff TV-B-Gone `WORLD_IR_CODES.h` database (NA/Asia + EU), deduplicated and prioritized so popular brands fire first.
-- **Two Sweep Modes**:
-  - **Quick Sweep (Top 25 Brands)**: Fires 1 primary supported power code from each of the top 25 distinct named brands (~6–7 s).
-  - **Full Universal Sweep**: Cycles through every hardware-supported unique code in the database (up to 307 codes, ~98 s at `150 ms` spacing).
-  - Durations are calculated dynamically from the codes supported on your device.
-- **Live Brand Search & One-Tap Quick Fire**: Filter brands, protocol names, or verified shared-code aliases (e.g., `Haier` → `LG`, `Thomson` → `TCL`), fire a single brand immediately, or switch to **Details** view to inspect protocols, hex codes, and carrier frequencies.
-- **Non-Blocking Isolate Parsing**: Decodes `assets/tv_codes.json` in a background Dart isolate via `compute()` at startup.
-- **Hardware Capability Detection**: Checks `hasIrEmitter()` and queries supported carrier frequency ranges, automatically filtering out codes outside what the hardware reports.
-- **Dark Material 3 UI**: Single-screen interface with status banner (emitter state, reported kHz ranges, filtered count), animated progress ring, linear sweep bar, live readout, instant cancellation, optional haptics per pulse, and custom Android legacy + adaptive launcher icons.
+- **Native Kotlin IR Bridge (`com.tvbgone/ir`)**: Talks directly to `ConsumerIrManager` from `MainActivity.kt` with input/duration validation (`> 0` µs, `<= 2 s` max) and off-main-thread transmission so animations and UI stay responsive.
+- **Multi-Device Offline IR Database**: Compiles `./raw_irdb/` (Flipper-IRDB) into split JSON assets inside `assets/ir_db/` covering **12 categories**, **2,053 remotes**, **37,834 commands**, and **1,279 deduplicated power-sweep codes** (~2 MB compressed in the APK).
+- **Instant Startup & Lazy Isolate Loading**: Loads only `assets/ir_db/index.json` (`12.2 KiB`) at launch and parses category & power-sweep JSON files on demand in background Dart isolates via `compute()`, caching them in memory.
+- **Category Power Sweeps**: Every category screen has a **`SWEEP ALL [CATEGORY] POWER`** toggle button (`150 ms` spacing, live brand/model/index/elapsed readout, linear progress bar, optional haptic pulse, and instant cancel).
+- **Per-Brand Sweep Button**: Every company row has its own **Sweep / Stop** button to try all deduplicated power/off combinations across that brand's models (falling back to all unique commands for brands with no power-named keys).
+- **Full Remote Control View**: Search brands/models inside any category, expand a brand to browse its models, and open a tactile button grid (`Power`, `Vol+/-`, `Ch+/-`, `Mute`, `Temp+/-`, `Source/Input`, D-Pad, and more) with tap flash feedback, haptics, and out-of-range frequency flagging.
+- **Hardware Capability Detection**: Queries `hasIrEmitter()` and `getCarrierFrequencies()` at startup, automatically filtering sweeps and flagging unsupported buttons in the remote UI.
+- **Dark Material 3 UI & Custom Icons**: Single-theme dark interface with custom legacy + Android 8+ adaptive launcher icons.
 
-## Supported TV Brands & Database
+## Compiled Categories (`assets/ir_db/`)
 
-[`assets/tv_codes.json`](assets/tv_codes.json) contains **307 unique power codes** (**126.2 KiB**) across **30 brands/groups**, ordered so the top 25 distinct brands run first:
+| Category | Remotes | Brands | Commands | Power Sweep |
+| --- | ---: | ---: | ---: | ---: |
+| TVs | 412 | 127 | 11,405 | 152 |
+| ACs | 169 | 103 | 1,875 | 179 |
+| Projectors | 132 | 59 | 2,392 | 83 |
+| Audio & Soundbars | 344 | 115 | 6,481 | 239 |
+| Fans | 162 | 97 | 987 | 143 |
+| LED Strips | 177 | 121 | 3,331 | 99 |
+| Set-Top Boxes | 105 | 71 | 2,736 | 82 |
+| DVD & Blu-Ray | 115 | 30 | 3,146 | 71 |
+| Cameras | 42 | 22 | 473 | 8 |
+| Heaters & Air | 89 | 62 | 556 | 81 |
+| Displays & Monitors | 51 | 31 | 986 | 32 |
+| Other Devices | 255 | 166 | 3,453 | 110 |
 
-- **Top 25 Priority Sweep Order**: `Samsung`, `LG`, `Sony`, `Xiaomi / Mi`, `Redmi TV`, `OnePlus TV`, `TCL`, `Hisense`, `Vu`, `Panasonic`, `Philips`, `Toshiba`, `Sharp`, `Vizio`, `Acer`, `Hitachi`, `JVC`, `Sanyo`, `RCA`, `Grundig`, `Akai`, `Daewoo`, `Insignia`, `Westinghouse`, `Zenith`
-- **Additional Named Brands**: `Magnavox`, `Emerson`, `Sceptre`
-- **Verified Shared-Code Aliases** *(deduplicated in JSON, surfaced via search)*: `Haier` (identical to `LG` `NEC 0x20DF10EF`), `Thomson` (identical to `TCL` `RCA 0x0F 0x54`)
-- **Universal TV-B-Gone Tables**:
-  - `TV-B-Gone (NA/Asia)`: 134 unique compressed codes (North America & Asia)
-  - `TV-B-Gone (EU)`: 117 unique compressed codes (Europe, Middle East, Australia)
+## Recompiling the IR Database
 
-### Regenerating the Database
-
-[`tool/fetch_codes.py`](tool/fetch_codes.py) uses Python stdlib only:
+[`tool/compile_irdb.py`](tool/compile_irdb.py) uses Python stdlib only and crawls [`raw_irdb/`](raw_irdb/):
 
 ```bash
-# Fetch live from GitHub (note: Flipper-IRDB directory listing uses GitHub's API)
-python3 tool/fetch_codes.py
+# Default: compiles curated top-level Flipper-IRDB folders (excludes _Converted_/)
+python3 tool/compile_irdb.py
 
-# Or use local copies to avoid GitHub API rate limits
-python3 tool/fetch_codes.py \
-  --world-codes-file /path/to/WORLD_IR_CODES.h \
-  --flipper-dir /path/to/Flipper-IRDB
+# Include legacy auto-converted dumps (significantly larger output)
+python3 tool/compile_irdb.py --include-converted
 ```
 
-Flags: `--world-codes-file`, `--flipper-dir`, `--skip-flipper`, `--skip-irdb`, `--output`.
+Flags: `--raw-dir`, `--output-dir`, `--include-converted`.
+
+Supported Flipper `.ir` formats:
+- `type: raw` (normalized within ±1.5 kHz to standard bands `30, 33, 36, 37, 38, 40, 56 kHz`, sanitized into even-length positive microsecond arrays)
+- `type: parsed`: `NEC`, `NECext`, `NEC42`, `NEC42ext`, `Samsung32`, `SIRC`, `SIRC15`, `SIRC20`, `RC5`, `RC5X`, `RC6`, `Kaseikyo`, `RCA`, `Pioneer`
+
+Split output layout (registered in [`pubspec.yaml`](pubspec.yaml)):
+- `assets/ir_db/index.json` — lightweight manifest (categories, counts, brand lists)
+- `assets/ir_db/power_sweeps/<category>.json` — deduplicated power/off codes ordered with popular brands first
+- `assets/ir_db/categories/<category>.json` — full brand → model → command maps with a per-category deduplicated `patterns` pool (`patternId`)
 
 ## Architecture
 
@@ -49,18 +60,18 @@ Flags: `--world-codes-file`, `--flipper-dir`, `--skip-flipper`, `--skip-irdb`, `
   - `hasIrEmitter` -> `Boolean`
   - `getCarrierFrequencies` -> `List<List<Int>>` (`[minHz, maxHz]` pairs)
   - `transmit` -> accepts `frequency` (`Int`) and `pattern` (`IntArray` of alternating ON/OFF microsecond durations; also accepts `List<*>`)
-- [`tool/fetch_codes.py`](tool/fetch_codes.py): Standalone database fetcher, decompressor, deduplicator, and prioritizer.
-- [`assets/tv_codes.json`](assets/tv_codes.json): Raw microsecond ON/OFF pulse arrays (even length, ending on an OFF space) and carrier frequencies.
-- [`lib/services/ir_controller.dart`](lib/services/ir_controller.dart): `IrController` (`ChangeNotifier`) handling isolate JSON loading (`compute()`), hardware checks, frequency filtering, Quick/Full sweep modes, brand/alias search, cancellable sweeps & quick-fire execution, elapsed timing, and haptic callbacks.
-- [`lib/main.dart`](lib/main.dart): Dark-mode Material 3 single-screen UI (uses `package:material_ui/material_ui.dart`) with `CustomScrollView` + `SliverList.builder` for smooth scrolling across all 307 codes.
-- [`test/widget_test.dart`](test/widget_test.dart): Unit and widget tests covering frequency filtering, Quick vs Full sweep modes, cancellation, quick-fire, isolate loading of the 307-code asset, alias search, and UI state updates.
+- [`raw_irdb/`](raw_irdb/): Vendored Flipper-IRDB source database (nested `.git` removed).
+- [`tool/compile_irdb.py`](tool/compile_irdb.py): Offline database compiler and protocol-to-raw encoder.
+- [`lib/services/ir_controller.dart`](lib/services/ir_controller.dart): `IrController` (`ChangeNotifier`) handling `index.json` loading, lazy isolate parsing (`compute()`) and caching, hardware carrier checks, `startCategorySweep()`, `startBrandSweep()`, `stopSweep()`, `transmitCommand()`, and haptic feedback.
+- [`lib/main.dart`](lib/main.dart): Dark Material 3 UI with `HomePage` (category grid), `CategoryPage` (category power sweep, search, expandable brand → model list with per-brand **Sweep / Stop** buttons), and `RemoteControlPage` (interactive button grid).
+- [`test/widget_test.dart`](test/widget_test.dart): Unit and widget tests covering lazy loading, frequency filtering, single-command fire, category & per-brand sweeps, cancellation, real `assets/ir_db/` validation, and `Home -> Category -> Remote` navigation.
 
 ## Requirements
 
-- Android device with a built-in IR blaster (the app still launches in preview mode on devices/emulators without one)
+- Android device with a built-in IR blaster (launches in preview mode on devices/emulators without one)
 - Flutter SDK (`>=3.47.0`) and Dart SDK (`^3.14.3`)
 - Android SDK / JDK 17+ (built with JDK 21)
-- Python 3 (only needed to re-run `tool/fetch_codes.py`)
+- Python 3 (only needed to re-run `tool/compile_irdb.py`)
 
 ## Run, Test & Build
 
@@ -84,5 +95,6 @@ flutter build apk --release
 
 ## Notes
 
-- **Panasonic / non-slot frequencies showing "Out of range" on some phones**: Some Android IR blasters report discrete carrier frequency slots (e.g., `30, 33, 36, 38, 40, 56 kHz`) without a `37 kHz` slot (or rarer carrier frequencies from `WORLD_IR_CODES.h` like `41.7 kHz` / `45.5 kHz`). `IrController` strictly filters against the ranges returned by `getCarrierFrequencies()`.
-- **Regional Indian brands & Bluetooth remotes**: Brands without verified dedicated public TV power entries in Flipper-IRDB or `probonopd/irdb` (e.g., `Micromax`, `Videocon`, `Onida`, `BPL`, `Sansui`, `Kodak`, `Realme`, `Motorola`, `Nokia`) aren't given fabricated hex codes; use the **Full Universal Sweep** or **TV-B-Gone (NA/Asia)** / **EU** groups for them. Many newer smart TVs also ship Bluetooth-first remotes with varying IR receiver support.
+- **Legacy TV-B-Gone files**: [`assets/tv_codes.json`](assets/tv_codes.json) and [`tool/fetch_codes.py`](tool/fetch_codes.py) remain in the repo from an earlier version, but only `assets/ir_db/` is registered in `pubspec.yaml` and bundled in the APK.
+- **Carrier frequency filtering**: Some Android IR blasters report discrete slots (e.g., `30, 33, 36, 38, 40, 56 kHz`) without intermediate values like `37 kHz`. `IrController` strictly filters sweeps and flags individual remote buttons whose `frequencyHz` falls outside the ranges returned by `getCarrierFrequencies()`.
+- **Smart TVs with Bluetooth remotes**: Newer smart TVs may ship Bluetooth-first remotes with varying IR receiver behavior across models.
